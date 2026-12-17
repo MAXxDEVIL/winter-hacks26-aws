@@ -6,6 +6,38 @@ Metadata:
     AWSAgentToolkit: aws-cloudformation@3
 
 Parameters:
+  UploadAuthToken:
+    Type: String
+    NoEcho: true
+    MinLength: 32
+    MaxLength: 128
+    AllowedPattern: '[!-~]+'
+  MaxVideoBytes:
+    Type: Number
+    Default: 104857600
+    MinValue: 1
+    MaxValue: 2000000000
+  MaxVideoSeconds:
+    Type: Number
+    Default: 300
+    MinValue: 1
+    MaxValue: 900
+  LanguageCode:
+    Type: String
+    Default: hi
+  ModelSize:
+    Type: String
+    Default: small
+    AllowedValues: [tiny, base, small, medium]
+  TranscriptionImageRepo:
+    Type: String
+    Default: sam-app-transcription
+    AllowedPattern: '[a-z0-9][a-z0-9._/-]{1,254}'
+  # Independent reference breaks the bucket -> Lambda -> role -> bucket cycle.
+  ExistingBucketName:
+    Type: String
+    Default: sam-app-videobucket-ypkdhx2qiejc
+    AllowedPattern: '[a-z0-9.-]{3,63}'
   AllowedOrigin:
     Type: String
     Default: http://localhost:5173
@@ -15,11 +47,23 @@ Parameters:
 Resources:
   VideoBucket:
     Type: AWS::S3::Bucket
+    DependsOn: AllowVideoEvents
     DeletionPolicy: Retain
     UpdateReplacePolicy: Retain
     Metadata:
       com.aws.cloudformation.Context: {why: Store cooking videos, must: [Keep uploads private and unversioned]}
     Properties:
+      NotificationConfiguration:
+        LambdaConfigurations:
+          - Event: 's3:ObjectCreated:*'
+            Function: !GetAtt TranscriptionWorker.Arn
+            Filter:
+              S3Key:
+                Rules:
+                  - Name: prefix
+                    Value: uploads/
+                  - Name: suffix
+                    Value: .mp4
       BucketEncryption:
         ServerSideEncryptionConfiguration:
           - ServerSideEncryptionByDefault:
@@ -61,10 +105,14 @@ Resources:
       com.aws.cloudformation.Context: {why: Route health checks and job requests, must: [Restrict browser access to AllowedOrigin]}
     Properties:
       StageName: $default
+      RouteSettings:
+        POST /upload:
+          ThrottlingBurstLimit: 3
+          ThrottlingRateLimit: 1
       CorsConfiguration:
         AllowOrigins: [!Ref AllowedOrigin]
         AllowMethods: [GET, POST]
-        AllowHeaders: [Content-Type]
+        AllowHeaders: [Content-Type, Authorization]
 
   ApiLogs:
     Type: AWS::Logs::LogGroup
@@ -131,6 +179,7 @@ Resources:
       Environment:
         Variables:
           VIDEO_BUCKET: !Ref VideoBucket
+          UPLOAD_AUTH_TOKEN: !Ref UploadAuthToken
       LoggingConfig:
         LogGroup: !Ref ApiLogs
       Events:
@@ -158,6 +207,85 @@ Resources:
             ApiId: !Ref HttpApi
             Path: /recipe/{job_id}
             Method: GET
+
+  TranscriptionLogs:
+    Type: AWS::Logs::LogGroup
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      RetentionInDays: 7
+
+  TranscriptionRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: TranscribeVideo
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: [logs:CreateLogStream, logs:PutLogEvents]
+                Resource: !GetAtt TranscriptionLogs.Arn
+              - Effect: Allow
+                Action: s3:GetObject
+                Resource:
+                  - !Sub 'arn:${AWS::Partition}:s3:::${ExistingBucketName}/uploads/*.mp4'
+                  - !Sub 'arn:${AWS::Partition}:s3:::${ExistingBucketName}/status/*.json'
+              - Effect: Allow
+                Action: s3:PutObject
+                Resource:
+                  - !Sub 'arn:${AWS::Partition}:s3:::${ExistingBucketName}/status/*.json'
+                  - !Sub 'arn:${AWS::Partition}:s3:::${ExistingBucketName}/transcripts/*.json'
+
+  # New logical ID required: Lambda ZIP -> Image package type cannot update in place.
+  TranscriptionWorker:
+    Type: AWS::Serverless::Function
+    Properties:
+      PackageType: Image
+      ImageUri: !Sub '${AWS::AccountId}.dkr.ecr.${AWS::Region}.amazonaws.com/${TranscriptionImageRepo}:latest'
+      Architectures: [x86_64]
+      MemorySize: 3008
+      Timeout: 900
+      EphemeralStorage:
+        Size: 1024
+      Role: !GetAtt TranscriptionRole.Arn
+      LoggingConfig:
+        LogGroup: !Ref TranscriptionLogs
+        LogFormat: JSON
+      Environment:
+        Variables:
+          VIDEO_BUCKET: !Ref ExistingBucketName
+          ACCOUNT_ID: !Ref AWS::AccountId
+          MAX_VIDEO_BYTES: !Ref MaxVideoBytes
+          MAX_VIDEO_SECONDS: !Ref MaxVideoSeconds
+          LANGUAGE_CODE: !Ref LanguageCode
+          MODEL_SIZE: !Ref ModelSize
+          MODEL_DIR: /opt/model
+          COMPUTE_TYPE: int8
+          CPU_THREADS: '2'
+          BEAM_SIZE: '5'
+    Metadata:
+      DockerContext: ../backend/transcription
+      Dockerfile: Dockerfile
+      DockerTag: transcription-latest
+      BuildArgs:
+        MODEL_SIZE: !Ref ModelSize
+
+  AllowVideoEvents:
+    Type: AWS::Lambda::Permission
+    Properties:
+      Action: lambda:InvokeFunction
+      FunctionName: !GetAtt TranscriptionWorker.Arn
+      Principal: s3.amazonaws.com
+      SourceAccount: !Ref AWS::AccountId
+      SourceArn: !Sub 'arn:${AWS::Partition}:s3:::${ExistingBucketName}'
 
 Outputs:
   ApiUrl:

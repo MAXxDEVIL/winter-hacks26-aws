@@ -1,4 +1,5 @@
 import base64
+import hmac
 import json
 import logging
 import os
@@ -107,6 +108,14 @@ def handler(event, context):
     if route != "POST /upload":
         return response(404, error="Route not found")
 
+    token = os.environ.get("UPLOAD_AUTH_TOKEN")
+    headers = event.get("headers") or {}
+    auth = headers.get("authorization", headers.get("Authorization", ""))
+    if not token or not isinstance(auth, str) or not hmac.compare_digest(
+        auth.encode(), f"Bearer {token}".encode()
+    ):
+        return response(401, error="Unauthorized")
+
     try:
         body = event.get("body")
         if event.get("isBase64Encoded"):
@@ -142,6 +151,7 @@ def handler(event, context):
         s3.put_object(
             Bucket=bucket,
             Key=f"status/{job_id}.json",
+            Metadata={"authorized-upload": "true"},
             ContentType="application/json",
             Body=json.dumps({"job_id": job_id, "status": "pending", "stage": "upload"}).encode(),
         )

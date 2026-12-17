@@ -16,16 +16,14 @@ flowchart TD
         API[Amazon API Gateway]
         L1[Lambda: API handler]
         S3[(Private Amazon S3 bucket)]
-        L2[Lambda: Start transcription]
-        TR[Amazon Transcribe]
+        L2[Lambda: Faster Whisper transcription worker]
         EB[Amazon EventBridge]
         CW[Amazon CloudWatch]
         API --> L1
         L1 -->|Presigned URLs, status, recipes| S3
         S3 -->|Object created: uploads/ only| L2
-        L2 -->|Start batch job| TR
-        TR -->|Write timestamped transcript| S3
-        TR -->|Job completed or failed| EB
+        L2 -->|Write transcript JSON| S3
+        L2 -->|Completed or failed status| S3
         L1 -.-> CW
         L2 -.-> CW
     end
@@ -42,14 +40,13 @@ flowchart TD
 
     UI -->|Request upload URL, poll status, fetch recipe| API
     UI -->|Direct presigned video upload| S3
-    EB -->|Completed job| L3
-    EB -->|Failed job: update status| L2
+    EB -->|Completed transcription (Phase 6)| L3
     S3 -->|Video and timestamped transcript| L3
     L3 -->|Save recipe and status JSON| S3
     L3 -.-> CW
 ```
 
-The frontend uploads videos directly to S3. Amazon Transcribe generates timestamped speech data, then EventBridge triggers the recipe-generation Lambda. Strands Agents and Amazon Bedrock combine speech with visual observations to produce a structured recipe. The frontend polls the API for completion.
+The frontend uploads videos directly to S3. An S3 ObjectCreated event triggers a Lambda container transcription worker. Faster Whisper (`small`, multilingual, CPU, `int8`, word timestamps) runs locally inside Lambda and writes a Transcribe-compatible transcript to `transcripts/{job_id}.json`. Phase 6 adds EventBridge orchestration for recipe generation. Strands Agents and Amazon Bedrock combine speech with visual observations to produce a structured recipe. The frontend polls the API for completion.
 
 No separately configured CloudFront distribution, EC2 instance, database, or custom model training is required. Amplify Hosting uses managed CDN infrastructure; if account restrictions prevent deployment, serve the small demo frontend through API Gateway and Lambda instead.
 
@@ -58,10 +55,10 @@ No separately configured CloudFront distribution, EC2 instance, database, or cus
 | Domain | Technologies |
 | --- | --- |
 | Frontend | React, Vite, TypeScript, Tailwind CSS, Amplify Hosting |
-| Backend | Python, Boto3, Lambda, API Gateway, S3 |
-| Event processing | Amazon Transcribe, EventBridge |
+| Backend | Python, Boto3, Lambda, API Gateway, S3, Faster Whisper |
+| Event processing | S3 notifications, EventBridge (Phase 6) |
 | AI | Strands Agents SDK, Amazon Bedrock (Nova), Pydantic |
-| Infrastructure | AWS SAM, IAM, CloudWatch |
+| Infrastructure | AWS SAM, IAM, CloudWatch, ECR (container image) |
 
 ## Developer 1 — Frontend & UI/UX
 
@@ -88,22 +85,24 @@ No separately configured CloudFront distribution, EC2 instance, database, or cus
 **Owner:** TBD  
 **Directories:** `backend/`, `infrastructure/`
 
-- [ ] Select an AWS region with the required Transcribe and Bedrock model availability; verify model access with Developer 3.
+- [ ] Select an AWS region with required Bedrock, Lambda, and ECR support; verify Bedrock access with Developer 3.
 - [x] Create AWS SAM infrastructure template.
 - [ ] Configure a private S3 bucket, CORS, lifecycle rules, and least-privilege IAM permissions.
 - [x] Implement API Gateway routes and API-handler Lambda.
 - [x] Generate unique job IDs and short-lived presigned upload URLs.
 - [ ] Validate upload metadata and enforce demo limits (2–5 minute videos, agreed file size).
 - [x] Implement S3-based job status and recipe retrieval, including presigned playback URLs.
-- [ ] Configure S3 object-created notifications filtered to `uploads/`.
-- [ ] Implement transcription Lambda and start Amazon Transcribe batch jobs.
-- [ ] Configure transcription language settings and write timestamped output to S3.
+- [x] Configure S3 object-created notifications filtered to `uploads/`.
+- [x] Implement containerized Faster Whisper transcription Lambda (S3 trigger, local model, word timestamps).
+- [x] Configure transcription settings (`small`, multilingual, `hi` default, CPU/int8, VAD, word timestamps) and write Transcribe-compatible transcript JSON to S3.
+- [x] Add a local real-Hindi-MP4 integration test, skipped unless `HINDI_MP4` is set.
 - [ ] Configure EventBridge rules for completed and failed transcription jobs.
 - [ ] Deploy the AI Lambda supplied by Developer 3 and configure permissions, memory, and timeout.
 - [ ] Handle failed jobs, duplicate events, retries, and status updates.
 - [ ] Configure CloudWatch logs and appropriate access restrictions for demo APIs.
+- [ ] Build/push the Lambda container image to ECR and safely replace the ZIP-based transcription Lambda.
 - [ ] Deploy infrastructure and share API base URL with Developer 1.
-- [ ] Test the complete pipeline with a mock AI generator before integration.
+- [ ] Test the complete upload-to-transcription pipeline with a mock recipe generator before integration.
 
 **Deliverable:** A deployed serverless backend that handles uploads, transcription, orchestration, status tracking, and recipe retrieval.
 
@@ -114,7 +113,7 @@ No separately configured CloudFront distribution, EC2 instance, database, or cus
 
 - [ ] Set up Strands Agents SDK, Boto3, and Pydantic dependencies.
 - [ ] Verify access to a Bedrock Nova model supporting video input in the selected region.
-- [ ] Implement parsing of Amazon Transcribe word-level timestamps.
+- [ ] Implement parsing of Transcribe-compatible transcript JSON word-level timestamps (from Faster Whisper).
 - [ ] Implement retrieval of the source video and transcript from S3.
 - [ ] Implement Bedrock video analysis for actions, gestures, utensils, ingredients, and cooking cues.
 - [ ] Align visual observations with spoken instructions using timestamps.
@@ -210,6 +209,9 @@ andaaz-se/
 ├── backend/                   # Developer 2
 │   ├── api/
 │   └── transcription/
+│       ├── handler.py
+│       ├── Dockerfile
+│       └── requirements.txt
 ├── ai/                        # Developer 3
 │   ├── handler.py
 │   ├── agent.py
@@ -222,19 +224,36 @@ andaaz-se/
 └── README.md                  # Shared
 ```
 
+### Local verification
+
+```bash
+uv run --python 3.13 python -m pytest -q --tb=short
+sam validate --lint -t infrastructure/template.yaml
+```
+
+The real-model test is separate and never runs in unit tests by default.
+
+```bash
+uv pip install -r backend/transcription/requirements.txt
+HINDI_MP4=/path/to/real-hindi-sample.mp4 MODEL_DIR=/opt/model \
+  uv run --python 3.13 python -m pytest backend/tests/local_integration -q -s
+```
+
+Set `MODEL_DIR` to a directory containing Faster Whisper `small` weights. The container image packages those weights at `/opt/model`.
+
 ## Shared Milestones
 
 - [ ] Assign developer names and finalize API and recipe schema contracts.
 - [ ] Developer 1 completes mock frontend workflow.
-- [ ] Developer 2 completes upload and transcription workflow with a mock recipe generator.
+- [ ] Developer 2 completes upload and Faster Whisper transcription workflow with a mock recipe generator.
 - [ ] Developer 3 completes standalone AI testing using sample videos and transcripts.
-- [ ] Integrate the AI Lambda with EventBridge and S3.
+- [ ] Integrate the AI Lambda with EventBridge and S3 (Phase 6).
 - [ ] Connect frontend to deployed API.
 - [ ] Test end-to-end with a real cooking video.
-- [ ] Test failed uploads, transcription failures, uncertain measurements, and duplicate events.
+- [ ] Test failed uploads, Faster Whisper transcription failures, uncertain measurements, and duplicate events.
 - [ ] Verify private storage, access controls, and AWS cost limits.
 - [ ] Record demo video and document deployment instructions.
 
 ## MVP Scope
 
-Use one Strands Agent, three Lambda functions, one private S3 bucket, and asynchronous event-driven processing. Avoid additional databases, custom computer vision training, multi-agent orchestration, and user accounts for the controlled demo. Restrict access to the demo and obtain permission from recorded participants; public production deployment requires additional authentication, privacy, and abuse protections.
+Use one Strands Agent, three Lambda functions, one private S3 bucket, and asynchronous event-driven processing. The transcription worker runs as a container-image Lambda with packaged Faster Whisper model weights (no external transcription API). Avoid additional databases, custom computer vision training, multi-agent orchestration, and user accounts for the controlled demo. Restrict access to the demo and obtain permission from recorded participants; public production deployment requires additional authentication, privacy, and abuse protections.

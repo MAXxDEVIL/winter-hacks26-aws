@@ -2,4 +2,8 @@
 __pycache__/
 *.py[cod]
 .aws-sam/
+.pytest_cache/
 .env
+model/
+*.tar
+*.tar.gz
