@@ -89,12 +89,12 @@ No separately configured CloudFront distribution, EC2 instance, database, or cus
 **Directories:** `backend/`, `infrastructure/`
 
 - [ ] Select an AWS region with the required Transcribe and Bedrock model availability; verify model access with Developer 3.
-- [ ] Create AWS SAM infrastructure template.
+- [x] Create AWS SAM infrastructure template.
 - [ ] Configure a private S3 bucket, CORS, lifecycle rules, and least-privilege IAM permissions.
-- [ ] Implement API Gateway routes and API-handler Lambda.
-- [ ] Generate unique job IDs and short-lived presigned upload URLs.
+- [x] Implement API Gateway routes and API-handler Lambda.
+- [x] Generate unique job IDs and short-lived presigned upload URLs.
 - [ ] Validate upload metadata and enforce demo limits (2–5 minute videos, agreed file size).
-- [ ] Implement S3-based job status and recipe retrieval, including presigned playback URLs.
+- [x] Implement S3-based job status and recipe retrieval, including presigned playback URLs.
 - [ ] Configure S3 object-created notifications filtered to `uploads/`.
 - [ ] Implement transcription Lambda and start Amazon Transcribe batch jobs.
 - [ ] Configure transcription language settings and write timestamped output to S3.

@@ -1,6 +1,6 @@
 AWSTemplateFormatVersion: '2010-09-09'
 Transform: AWS::Serverless-2016-10-31
-Description: Andaaz Se private video storage, health checks and upload API.
+Description: Andaaz Se private video storage, health checks, uploads and job management.
 Metadata:
   AWSToolsMetrics:
     AWSAgentToolkit: aws-cloudformation@3
@@ -33,8 +33,8 @@ Resources:
       CorsConfiguration:
         CorsRules:
           - AllowedOrigins: [!Ref AllowedOrigin]
-            AllowedMethods: [PUT]
-            AllowedHeaders: [Content-Type, 'x-amz-*']
+            AllowedMethods: [PUT, GET]
+            AllowedHeaders: [Content-Type, Range, 'x-amz-*']
 
   VideoBucketPolicy:
     Type: AWS::S3::BucketPolicy
@@ -58,7 +58,7 @@ Resources:
   HttpApi:
     Type: AWS::Serverless::HttpApi
     Metadata:
-      com.aws.cloudformation.Context: {why: Route health checks and uploads, must: [Restrict browser access to AllowedOrigin]}
+      com.aws.cloudformation.Context: {why: Route health checks and job requests, must: [Restrict browser access to AllowedOrigin]}
     Properties:
       StageName: $default
       CorsConfiguration:
@@ -102,11 +102,27 @@ Resources:
                 Resource:
                   - !Sub '${VideoBucket.Arn}/uploads/*.mp4'
                   - !Sub '${VideoBucket.Arn}/status/*.json'
+        - PolicyName: ReadJobs
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: s3:GetObject
+                Resource:
+                  - !Sub '${VideoBucket.Arn}/status/*.json'
+                  - !Sub '${VideoBucket.Arn}/recipes/*.json'
+                  - !Sub '${VideoBucket.Arn}/uploads/*.mp4'
+              - Effect: Allow
+                Action: s3:ListBucket
+                Resource: !GetAtt VideoBucket.Arn
+                Condition:
+                  StringLike:
+                    s3:prefix: ['status/*.json', 'recipes/*.json']
 
   ApiFunction:
     Type: AWS::Serverless::Function
     Metadata:
-      com.aws.cloudformation.Context: {why: Report health and initialize uploads, must: [Keep video transfers direct to S3]}
+      com.aws.cloudformation.Context: {why: Report health and manage jobs, must: [Keep video transfers direct to S3]}
     Properties:
       CodeUri: ../backend/api/
       Runtime: python3.13
@@ -130,6 +146,18 @@ Resources:
             ApiId: !Ref HttpApi
             Path: /upload
             Method: POST
+        Status:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref HttpApi
+            Path: /status/{job_id}
+            Method: GET
+        Recipe:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref HttpApi
+            Path: /recipe/{job_id}
+            Method: GET
 
 Outputs:
   ApiUrl:
