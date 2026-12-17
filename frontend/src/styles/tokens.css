@@ -1,0 +1,38 @@
+:root {
+  --color-cream: #fff8e7;
+  --color-ink: #171717;
+  --color-mustard: #ffd43b;
+  --color-tomato: #ff5a36;
+  --color-lime: #aef359;
+  --color-lavender: #c4a7ff;
+  --color-sky: #8ed8ff;
+  --color-paper: #fff;
+  --font-display: 'Archivo Black', sans-serif;
+  --font-body: 'Space Grotesk', sans-serif;
+  --font-mono: 'IBM Plex Mono', monospace;
+  --space-1: 0.5rem;
+  --space-2: 1rem;
+  --space-3: 1.5rem;
+  --space-4: 2rem;
+  --space-5: 2.5rem;
+  --space-6: 3rem;
+  --space-8: 4rem;
+  --space-10: 5rem;
+  --space-12: 6rem;
+  --border-main: 3px solid var(--color-ink);
+  --border-secondary: 2px solid var(--color-ink);
+  --shadow-small: 3px 3px 0 var(--color-ink);
+  --shadow-main: 6px 6px 0 var(--color-ink);
+  --shadow-feature: 8px 8px 0 var(--color-ink);
+  --radius-field: 4px;
+  --radius-control: 8px;
+  --duration-control: 150ms;
+  --duration-reveal: 300ms;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --duration-control: 0ms;
+    --duration-reveal: 0ms;
+  }
+}
