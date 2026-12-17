@@ -1,6 +1,6 @@
 AWSTemplateFormatVersion: '2010-09-09'
 Transform: AWS::Serverless-2016-10-31
-Description: Andaaz Se private video storage and HTTP health endpoint.
+Description: Andaaz Se private video storage, health checks and upload API.
 Metadata:
   AWSToolsMetrics:
     AWSAgentToolkit: aws-cloudformation@3
@@ -58,9 +58,13 @@ Resources:
   HttpApi:
     Type: AWS::Serverless::HttpApi
     Metadata:
-      com.aws.cloudformation.Context: {why: Route health checks, must: [Expose only GET /health]}
+      com.aws.cloudformation.Context: {why: Route health checks and uploads, must: [Restrict browser access to AllowedOrigin]}
     Properties:
       StageName: $default
+      CorsConfiguration:
+        AllowOrigins: [!Ref AllowedOrigin]
+        AllowMethods: [GET, POST]
+        AllowHeaders: [Content-Type]
 
   ApiLogs:
     Type: AWS::Logs::LogGroup
@@ -72,7 +76,7 @@ Resources:
   ApiRole:
     Type: AWS::IAM::Role
     Metadata:
-      com.aws.cloudformation.Context: {why: Limit Lambda access, must: [Write only to ApiLogs]}
+      com.aws.cloudformation.Context: {why: Limit Lambda access, must: [Write only logs and upload job objects]}
     Properties:
       AssumeRolePolicyDocument:
         Version: '2012-10-17'
@@ -89,16 +93,28 @@ Resources:
               - Effect: Allow
                 Action: [logs:CreateLogStream, logs:PutLogEvents]
                 Resource: !GetAtt ApiLogs.Arn
+        - PolicyName: CreateUpload
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: s3:PutObject
+                Resource:
+                  - !Sub '${VideoBucket.Arn}/uploads/*.mp4'
+                  - !Sub '${VideoBucket.Arn}/status/*.json'
 
   ApiFunction:
     Type: AWS::Serverless::Function
     Metadata:
-      com.aws.cloudformation.Context: {why: Report API liveness, must: [No storage access]}
+      com.aws.cloudformation.Context: {why: Report health and initialize uploads, must: [Keep video transfers direct to S3]}
     Properties:
       CodeUri: ../backend/api/
       Runtime: python3.13
       Handler: handler.handler
       Role: !GetAtt ApiRole.Arn
+      Environment:
+        Variables:
+          VIDEO_BUCKET: !Ref VideoBucket
       LoggingConfig:
         LogGroup: !Ref ApiLogs
       Events:
@@ -108,6 +124,12 @@ Resources:
             ApiId: !Ref HttpApi
             Path: /health
             Method: GET
+        Upload:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref HttpApi
+            Path: /upload
+            Method: POST
 
 Outputs:
   ApiUrl:
