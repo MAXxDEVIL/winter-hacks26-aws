@@ -4,6 +4,7 @@ import AppLayout from '../components/layout/AppLayout'
 
 const HomePage = lazy(() => import('../pages/HomePage'))
 const UploadPage = lazy(() => import('../pages/UploadPage'))
+const JobPage = lazy(() => import('../pages/JobPage'))
 const NotFoundPage = lazy(() => import('../pages/NotFoundPage'))
 
 export default function AppRouter() {
@@ -13,6 +14,7 @@ export default function AppRouter() {
         <Route element={<AppLayout />}>
           <Route index element={<HomePage />} />
           <Route path="upload" element={<UploadPage />} />
+          <Route path="jobs/:jobId" element={<JobPage />} />
           <Route path="*" element={<NotFoundPage />} />
         </Route>
       </Routes>

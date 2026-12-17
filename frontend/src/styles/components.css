@@ -289,3 +289,77 @@ a {
     transform: none;
   }
 }
+
+.upload-page {
+  max-width: 960px;
+}
+.upload-card {
+  margin-top: 24px;
+}
+.selected-video {
+  margin-top: 24px;
+  display: grid;
+  gap: 16px;
+}
+.video-preview {
+  width: 100%;
+  max-height: 56vh;
+  background: #000;
+  border: var(--border-main);
+}
+.file-meta {
+  display: grid;
+  gap: 8px;
+  margin: 0;
+}
+.file-meta div {
+  display: grid;
+  grid-template-columns: 90px 1fr;
+  gap: 8px;
+}
+.file-meta dt {
+  font-weight: 700;
+}
+.file-meta dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.upload-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin-top: 24px;
+}
+.upload-progress {
+  margin-top: 20px;
+  min-height: 1.5em;
+}
+.progress-track {
+  margin-top: 8px;
+  height: 20px;
+  border: var(--border-secondary);
+  background: var(--color-cream);
+}
+.progress-fill {
+  height: 100%;
+  background: var(--color-mustard);
+  transition: width 150ms linear;
+}
+.mock-note {
+  margin-top: 16px;
+  padding: 12px;
+  border: var(--border-secondary);
+  background: var(--color-sky);
+  font-weight: 700;
+}
+.field-error {
+  margin-top: 12px;
+  border-left: 3px solid var(--color-ink);
+  padding-left: 8px;
+}
+@media (min-width: 768px) {
+  .upload-actions {
+    flex-direction: row;
+    flex-wrap: wrap;
+  }
+}
