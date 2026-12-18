@@ -1,27 +1,62 @@
 AWSTemplateFormatVersion: '2010-09-09'
 Transform: AWS::Serverless-2016-10-31
-Description: Andaaz Se private video storage, health checks, uploads and job management.
+Description: Andaaz Se private guest uploads, transactional quotas and single-worker transcription.
 Metadata:
   AWSToolsMetrics:
     AWSAgentToolkit: aws-cloudformation@3
 
 Parameters:
-  UploadAuthToken:
-    Type: String
-    NoEcho: true
-    MinLength: 32
-    MaxLength: 128
-    AllowedPattern: '[!-~]+'
-  MaxVideoBytes:
+  IpDailyLimit:
     Type: Number
-    Default: 104857600
+    Default: 3
     MinValue: 1
-    MaxValue: 2000000000
-  MaxVideoSeconds:
+  BrowserDailyLimit:
+    Type: Number
+    Default: 3
+    MinValue: 1
+  GlobalDailyLimit:
+    Type: Number
+    Default: 50
+    MinValue: 1
+  UploadSeconds:
+    Type: Number
+    Default: 900
+    MinValue: 30
+    MaxValue: 3600
+  ClaimSeconds:
+    Type: Number
+    Default: 960
+    MinValue: 930
+    MaxValue: 3600
+  JobDays:
+    Type: Number
+    Default: 7
+    MinValue: 1
+  PlaybackSeconds:
     Type: Number
     Default: 300
     MinValue: 1
-    MaxValue: 900
+    MaxValue: 600
+  UploadVideoSeconds:
+    Type: Number
+    Default: 600
+    MinValue: 1
+    MaxValue: 600
+  RecordingSeconds:
+    Type: Number
+    Default: 1200
+    MinValue: 1
+    MaxValue: 1200
+  MaxVideoBytes:
+    Type: Number
+    Default: 300000000
+    MinValue: 1
+    MaxValue: 300000000
+  MaxVideoSeconds:
+    Type: Number
+    Default: 150
+    MinValue: 1
+    MaxValue: 300
   LanguageCode:
     Type: String
     Default: hi
@@ -44,7 +79,37 @@ Parameters:
     Description: Frontend origin for browser uploads, without a trailing slash.
     AllowedPattern: 'https?://[a-zA-Z0-9.-]+(:[0-9]+)?'
 
+Globals:
+  Function:
+    Environment:
+      Variables:
+        JOB_TABLE: !Ref GuestJobs
+        MAX_VIDEO_BYTES: !Ref MaxVideoBytes
+        MAX_VIDEO_SECONDS: !Ref MaxVideoSeconds
+        UPLOAD_VIDEO_SECONDS: !Ref UploadVideoSeconds
+        RECORDING_SECONDS: !Ref RecordingSeconds
+
 Resources:
+  GuestKey:
+    Type: AWS::SecretsManager::Secret
+    Metadata:
+      com.aws.cloudformation.Context: {why: Key IP hashes and recover job tokens, must: [Expose only to API]}
+    Properties:
+      GenerateSecretString:
+        PasswordLength: 64
+        ExcludePunctuation: true
+  GuestJobs:
+    Type: AWS::DynamoDB::Table
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Metadata:
+      com.aws.cloudformation.Context: {why: Serialize guest reservations and worker claims, must: [Evaluate deadlines before TTL cleanup]}
+    Properties:
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions: [{AttributeName: pk, AttributeType: S}]
+      KeySchema: [{AttributeName: pk, KeyType: HASH}]
+      SSESpecification: {SSEEnabled: true}
+      TimeToLiveSpecification: {AttributeName: ttl, Enabled: true}
   VideoBucket:
     Type: AWS::S3::Bucket
     DependsOn: AllowVideoEvents
@@ -62,8 +127,6 @@ Resources:
                 Rules:
                   - Name: prefix
                     Value: uploads/
-                  - Name: suffix
-                    Value: .mp4
       BucketEncryption:
         ServerSideEncryptionConfiguration:
           - ServerSideEncryptionByDefault:
@@ -78,7 +141,7 @@ Resources:
         CorsRules:
           - AllowedOrigins: [!Ref AllowedOrigin]
             AllowedMethods: [PUT, GET]
-            AllowedHeaders: [Content-Type, Range, 'x-amz-*']
+            AllowedHeaders: [Content-Type, If-None-Match, Range, 'x-amz-*']
 
   VideoBucketPolicy:
     Type: AWS::S3::BucketPolicy
@@ -89,6 +152,13 @@ Resources:
       PolicyDocument:
         Version: '2012-10-17'
         Statement:
+          - Effect: Deny
+            Principal: '*'
+            Action: s3:PutObject
+            Resource: !Sub '${VideoBucket.Arn}/uploads/*'
+            Condition:
+              'Null':
+                s3:if-none-match: 'true'
           - Effect: Deny
             Principal: '*'
             Action: 's3:*'
@@ -124,7 +194,7 @@ Resources:
   ApiRole:
     Type: AWS::IAM::Role
     Metadata:
-      com.aws.cloudformation.Context: {why: Limit Lambda access, must: [Write only logs and upload job objects]}
+      com.aws.cloudformation.Context: {why: Limit Lambda access, must: [Write only logs and upload job records and objects]}
     Properties:
       AssumeRolePolicyDocument:
         Version: '2012-10-17'
@@ -134,6 +204,13 @@ Resources:
               Service: lambda.amazonaws.com
             Action: sts:AssumeRole
       Policies:
+        - PolicyName: ReserveGuestUpload
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: [dynamodb:GetItem, dynamodb:UpdateItem, dynamodb:PutItem]
+                Resource: !GetAtt GuestJobs.Arn
         - PolicyName: WriteApiLogs
           PolicyDocument:
             Version: '2012-10-17'
@@ -149,6 +226,7 @@ Resources:
                 Action: s3:PutObject
                 Resource:
                   - !Sub '${VideoBucket.Arn}/uploads/*.mp4'
+                  - !Sub '${VideoBucket.Arn}/uploads/*.webm'
                   - !Sub '${VideoBucket.Arn}/status/*.json'
         - PolicyName: ReadJobs
           PolicyDocument:
@@ -157,15 +235,15 @@ Resources:
               - Effect: Allow
                 Action: s3:GetObject
                 Resource:
-                  - !Sub '${VideoBucket.Arn}/status/*.json'
                   - !Sub '${VideoBucket.Arn}/recipes/*.json'
                   - !Sub '${VideoBucket.Arn}/uploads/*.mp4'
+                  - !Sub '${VideoBucket.Arn}/uploads/*.webm'
               - Effect: Allow
                 Action: s3:ListBucket
                 Resource: !GetAtt VideoBucket.Arn
                 Condition:
                   StringLike:
-                    s3:prefix: ['status/*.json', 'recipes/*.json']
+                    s3:prefix: ['recipes/*.json']
 
   ApiFunction:
     Type: AWS::Serverless::Function
@@ -174,12 +252,19 @@ Resources:
     Properties:
       CodeUri: ../backend/api/
       Runtime: python3.13
+      Timeout: 15
       Handler: handler.handler
       Role: !GetAtt ApiRole.Arn
       Environment:
         Variables:
           VIDEO_BUCKET: !Ref VideoBucket
-          UPLOAD_AUTH_TOKEN: !Ref UploadAuthToken
+          GUEST_KEY: !Sub '{{resolve:secretsmanager:${GuestKey}:SecretString}}'
+          IP_DAILY_LIMIT: !Ref IpDailyLimit
+          BROWSER_DAILY_LIMIT: !Ref BrowserDailyLimit
+          GLOBAL_DAILY_LIMIT: !Ref GlobalDailyLimit
+          UPLOAD_SECONDS: !Ref UploadSeconds
+          JOB_DAYS: !Ref JobDays
+          PLAYBACK_SECONDS: !Ref PlaybackSeconds
       LoggingConfig:
         LogGroup: !Ref ApiLogs
       Events:
@@ -231,13 +316,19 @@ Resources:
             Version: '2012-10-17'
             Statement:
               - Effect: Allow
+                Action: [dynamodb:GetItem, dynamodb:UpdateItem, dynamodb:DeleteItem]
+                Resource: !GetAtt GuestJobs.Arn
+                Condition:
+                  ForAllValues:StringLike:
+                    dynamodb:LeadingKeys: ['job#*', 'lock#*']
+              - Effect: Allow
                 Action: [logs:CreateLogStream, logs:PutLogEvents]
                 Resource: !GetAtt TranscriptionLogs.Arn
               - Effect: Allow
                 Action: s3:GetObject
                 Resource:
                   - !Sub 'arn:${AWS::Partition}:s3:::${ExistingBucketName}/uploads/*.mp4'
-                  - !Sub 'arn:${AWS::Partition}:s3:::${ExistingBucketName}/status/*.json'
+                  - !Sub 'arn:${AWS::Partition}:s3:::${ExistingBucketName}/uploads/*.webm'
               - Effect: Allow
                 Action: s3:PutObject
                 Resource:
@@ -263,8 +354,7 @@ Resources:
         Variables:
           VIDEO_BUCKET: !Ref ExistingBucketName
           ACCOUNT_ID: !Ref AWS::AccountId
-          MAX_VIDEO_BYTES: !Ref MaxVideoBytes
-          MAX_VIDEO_SECONDS: !Ref MaxVideoSeconds
+          CLAIM_SECONDS: !Ref ClaimSeconds
           LANGUAGE_CODE: !Ref LanguageCode
           MODEL_SIZE: !Ref ModelSize
           MODEL_DIR: /opt/model
@@ -272,8 +362,8 @@ Resources:
           CPU_THREADS: '2'
           BEAM_SIZE: '5'
     Metadata:
-      DockerContext: ../backend/transcription
-      Dockerfile: Dockerfile
+      DockerContext: ../backend
+      Dockerfile: transcription/Dockerfile
       DockerTag: transcription-latest
       BuildArgs:
         MODEL_SIZE: !Ref ModelSize

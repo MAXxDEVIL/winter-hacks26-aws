@@ -2,7 +2,7 @@ FROM public.ecr.aws/lambda/python:3.12
 
 ARG MODEL_SIZE=small
 WORKDIR ${LAMBDA_TASK_ROOT}
-COPY requirements.txt .
+COPY transcription/requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
 # Pre-download model weights at build time; Lambda never downloads at runtime.
@@ -21,5 +21,5 @@ size = os.environ.get("MODEL_SIZE", "small")
 snapshot_download(repos[size], local_dir="/opt/model")
 PY
 
-COPY handler.py .
+COPY transcription/handler.py transcription/media.py api/jobs.py .
 CMD ["handler.handler"]

@@ -15,13 +15,16 @@ flowchart TD
     subgraph BE[Developer 2 - Backend and Cloud]
         API[Amazon API Gateway]
         L1[Lambda: API handler]
+        DDB[(DynamoDB guest/job table)]
         S3[(Private Amazon S3 bucket)]
         L2[Lambda: Faster Whisper transcription worker]
         EB[Amazon EventBridge]
         CW[Amazon CloudWatch]
         API --> L1
-        L1 -->|Presigned URLs, status, recipes| S3
-        S3 -->|Object created: uploads/ only| L2
+        L1 -->|Atomic quota + job state| DDB
+        L1 -->|Presigned upload/read URLs, status, recipes| S3
+        S3 -->|Object created: uploads/| L2
+        L2 -->|Claim/complete job| DDB
         L2 -->|Write transcript JSON| S3
         L2 -->|Completed or failed status| S3
         L1 -.-> CW
@@ -46,7 +49,7 @@ flowchart TD
     L3 -.-> CW
 ```
 
-The frontend uploads videos directly to S3. An S3 ObjectCreated event triggers a Lambda container transcription worker. Faster Whisper (`small`, multilingual, CPU, `int8`, word timestamps) runs locally inside Lambda and writes a Transcribe-compatible transcript to `transcripts/{job_id}.json`. Phase 6 adds EventBridge orchestration for recipe generation. Strands Agents and Amazon Bedrock combine speech with visual observations to produce a structured recipe. The frontend polls the API for completion.
+Guest flow: browser generates UUID v4 and sends `POST /upload` with upload metadata. API validates request, reads source IP from API Gateway request context, hashes IP with a Secrets Manager key, reserves quota atomically in DynamoDB (3/IP/day, 3/browser/day, 50/global/day IST, 1 active browser job), writes pending status to S3, and returns a per-job bearer token plus presigned S3 PUT URL. Browser uploads directly to S3 with signed `Content-Type`, `Content-Length`, and `If-None-Match: *`. S3 `ObjectCreated:Put` triggers the container worker. Worker claims the exact authorized object in DynamoDB, validates size/type/duration/audio, runs Faster Whisper (`small`, multilingual, CPU, `int8`, word timestamps), writes `transcripts/{job_id}.json`, and marks job completed/failed. Frontend polls status/recipe with `Authorization: Bearer <job_token>`.
 
 No separately configured CloudFront distribution, EC2 instance, database, or custom model training is required. Amplify Hosting uses managed CDN infrastructure; if account restrictions prevent deployment, serve the small demo frontend through API Gateway and Lambda instead.
 
@@ -129,39 +132,93 @@ No separately configured CloudFront distribution, EC2 instance, database, or cus
 
 **Deliverable:** An AI pipeline that generates accurate, timestamped recipes combining speech and visual cooking evidence.
 
-## Shared Integration Contract
+## Phase 5.5 — Guest Access, Quotas, Backend Security
 
-Agree on these interfaces before starting independent development. The following are proposed MVP contracts, not existing deployed APIs.
+### Guest upload flow (frontend contract)
+1. Generate `browser_id = crypto.randomUUID()` once; store in localStorage.
+2. For each submit, generate a new `idempotency_key` UUID v4.
+3. `POST /upload` JSON:
+```json
+{
+  "filename": "recipe.mp4",
+  "content_type": "video/mp4",
+  "size_bytes": 125000000,
+  "duration_seconds": 540,
+  "browser_id": "uuid-v4",
+  "source": "upload",
+  "idempotency_key": "uuid-v4"
+}
+```
+`source`: `upload` (existing video, max 600s product limit) or `recording` (live recording, max 1200s product limit).
+4. Success `200`:
+```json
+{
+  "job_id": "uuid",
+  "job_token": "64-hex-secret",
+  "upload_url": "presigned-s3-put-url",
+  "content_type": "video/mp4",
+  "expires_in": 900,
+  "remaining_daily_uploads": 2
+}
+```
+5. Upload file bytes directly to `upload_url` with HTTP `PUT`. Send the exact headers signed in the URL (`Content-Type`, `Content-Length`, `If-None-Match: *`). Do not send Authorization.
+6. Poll `GET /status/{job_id}` and fetch `GET /recipe/{job_id}` with `Authorization: Bearer <job_token>`.
+
+Quota/concurrency errors return `429`:
+```json
+{"error":"Daily quota exhausted","restriction":"ip|browser|global","retry_at":1734048000}
+{"error":"Active job","restriction":"active_job","retry_at":1734000900}
+```
+Idempotent retry with same `idempotency_key` + same payload returns original pending job/token/URL. Different payload with same key returns `409`.
 
 ### API endpoints
 
-| Method | Endpoint | Purpose |
-| --- | --- | --- |
-| POST | `/upload` | Create job and return presigned upload URL |
-| GET | `/status/{job_id}` | Retrieve current processing stage |
-| GET | `/recipe/{job_id}` | Retrieve completed recipe and playback URL |
+| Method | Endpoint | Auth | Purpose |
+| --- | --- | --- | --- |
+| POST | `/upload` | none (guest quota) | Reserve quota, create job, return presigned PUT URL + job token |
+| GET | `/status/{job_id}` | `Bearer <job_token>` | Job status/stage |
+| GET | `/recipe/{job_id}` | `Bearer <job_token>` | Recipe + short-lived presigned playback URL |
+| GET | `/health` | none | Health check |
 
-Example upload response:
+Status values: `pending`, `processing`, `completed`, `failed`, `expired`. Processing stages: `upload`, `transcription`, `video_analysis`, `recipe_generation`. Failures/expiry return safe error text.
 
-```json
-{
-  "job_id": "abc123",
-  "upload_url": "<presigned-s3-url>",
-  "content_type": "video/mp4"
-}
-```
+### DynamoDB (`GuestJobs`, on-demand, SSE, TTL enabled)
+Partition key: `pk` (S). No GSIs.
 
-Example status response:
+| Item | pk | Purpose | TTL |
+|---|---|---|---|
+| Quota counter | `day#YYYY-MM-DD#ip#<hmac>` / `...#browser#<uuid>` / `...#global` | Atomic daily used_slots | next IST midnight + 1 day |
+| Active lock | `lock#<browser_id>` | One active job/browser | upload/claim deadline |
+| Request | `request#<hmac(idempotency_key)>` | Idempotent upload replay/conflict | job retention |
+| Job | `job#<job_id>` | Job auth/state/object identity | job retention |
 
-```json
-{
-  "job_id": "abc123",
-  "status": "processing",
-  "stage": "video_analysis"
-}
-```
+Job fields: `job_id,key,size_bytes,content_type,duration,source,status,stage,deadline,ttl,token_hash,object_etag,lock_pk,nonce`.
+Access patterns: GetItem by pk (status/auth/request/lock), TransactWriteItems for reserve/replay-safe create, conditional Update/Delete for worker claim and terminal release. TTL is cleanup only; code checks `deadline`/`ttl` explicitly.
 
-Status values: `pending`, `processing`, `completed`, `failed`. Processing stages: `upload`, `transcription`, `video_analysis`, `recipe_generation`. Failed jobs should include a safe error message.
+### Security/validation
+- No shared upload bearer token, no Cognito/accounts.
+- Source IP from API Gateway `requestContext.http.sourceIp` only; IPv4-mapped IPv6 normalized; stored as HMAC-SHA256 (Secrets Manager key), not raw.
+- Browser UUID is abuse-control only, never job authorization.
+- Job token: 256-bit random, returned once; only SHA-256 hash stored; constant-time compare.
+- Quotas enforced atomically with DynamoDB conditional transactions; rejected quota does not increment others.
+- Upload URL: presigned S3 PUT, signed `Content-Type`, `Content-Length`, `If-None-Match: *`; bucket policy denies upload without `If-None-Match`. Private bucket, no public access.
+- Worker validates S3 object size/type/etag, magic bytes, stream shape, duration, audio presence via PyAV; rejects mismatch/corrupt/oversized media before Whisper.
+- Duplicate S3 events/retries safe: conditional DynamoDB claim + terminal transition keyed by object ETag; transcript/status writes guarded.
+- No secrets/tokens/auth headers logged; 500 responses generic; no-store responses.
+
+### Limits (defaults, configurable in SAM)
+- Daily quotas: 3/IP, 3/browser, 50/global (IST calendar day).
+- Max upload size: 300 MB (`MaxVideoBytes`, hard-capped at 300000000).
+- Product duration limits: upload 600s, recording 1200s.
+- Current effective worker limit: `MaxVideoSeconds` default 150s (safe for single Lambda Whisper invocation). Requests above effective limit are rejected; raise only after Phase 5.6 parallel transcription is deployed.
+- Upload reservation: 900s. Worker claim lease: 960s. Job record retention: 7 days.
+
+Supported formats: MP4 and WebM (vp8/vp9/av1 + opus/vorbis). Source (`upload` vs `recording`) is client-declared; backend enforces declared source limit and absolute ceilings, not provenance.
+
+### Frontend notes
+- Send exact PUT headers signed by backend. On 403 from S3, request may be expired or headers mismatched.
+- Do not expose job token in URLs/logs. Keep token in memory/session storage as needed for current job.
+- Video compression and live recording are frontend responsibilities (720p/24fps/1.5Mbps video + 96kbps audio target for recordings).
 
 ### Recipe schema example
 

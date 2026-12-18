@@ -2,6 +2,7 @@ import json
 import logging
 import os
 import re
+import shutil
 import tempfile
 import time
 from pathlib import Path
@@ -10,12 +11,19 @@ from urllib.parse import unquote_plus
 import boto3
 from botocore.exceptions import BotoCoreError, ClientError
 
+if __package__:
+    from backend.api import jobs
+
+    from .media import inspect_video
+else:
+    import jobs
+    from media import inspect_video
+
 log = logging.getLogger(__name__)
 log.setLevel(logging.INFO)
-UPLOAD = re.compile(r"uploads/([0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12})\.mp4")
+UPLOAD = re.compile(r"uploads/([0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12})\.(mp4|webm)")
 MODEL = None
 MODEL_NAME = None
-RETRYABLE = {"SlowDown", "ThrottlingException", "RequestTimeout", "ServiceUnavailable", "InternalError"}
 
 
 def env(name, default=None, cast=str):
@@ -38,19 +46,6 @@ def load_model():
     return MODEL
 
 
-def duration_seconds(path):
-    import av
-
-    with av.open(path) as container:
-        if container.duration is not None:
-            return container.duration / 1_000_000
-        end = 0.0
-        for frame in container.decode(video=0):
-            if frame.time is not None:
-                end = max(end, frame.time + float(frame.duration * frame.time_base if frame.duration and frame.time_base else 0))
-        return end
-
-
 def check_budget(context):
     if context is None or not hasattr(context, "get_remaining_time_in_millis"):
         return
@@ -58,13 +53,14 @@ def check_budget(context):
         raise TimeoutError("Insufficient Lambda time remaining")
 
 
-def transcribe(path, job_id, context=None):
-    max_seconds = env("MAX_VIDEO_SECONDS", 300, int)
-    media_seconds = duration_seconds(path)
-    if media_seconds <= 0:
-        raise ValueError("Video has no playable media")
+def transcribe(path, job_id, context=None, job=None):
+    check_budget(context)
+    max_seconds = jobs.max_seconds(job["source"]) if job else env("MAX_VIDEO_SECONDS", 150, int)
+    media_seconds = inspect_video(path, max_seconds, lambda: check_budget(context))
     if media_seconds > max_seconds:
         raise ValueError("Video exceeds maximum duration")
+    if job and abs(media_seconds - float(job["duration"])) > 2:
+        raise ValueError("Duration mismatch")
 
     check_budget(context)
     model = load_model()
@@ -111,116 +107,72 @@ def transcribe(path, job_id, context=None):
     return result
 
 
-def put_status(s3, bucket, key, body, etag):
-    s3.put_object(Bucket=bucket, Key=key, Body=json.dumps(body).encode(),
-                  ContentType="application/json", IfMatch=etag)
-
-
-def fail(s3, bucket, status_key, job, etag, message):
-    job.update(status="failed", stage="transcription", error=message)
-    try:
-        put_status(s3, bucket, status_key, job, etag)
-    except ClientError as exc:
-        if exc.response["Error"]["Code"] == "PreconditionFailed":
-            return
-        raise
-
-
 def process(s3, bucket, key, job_id, event_object, context=None):
-    status_key = f"status/{job_id}.json"
     started = time.perf_counter()
-    try:
-        obj = s3.get_object(Bucket=bucket, Key=status_key)
-    except ClientError as exc:
-        if exc.response["Error"]["Code"] in {"NoSuchKey", "404"}:
-            return
-        raise
-    with obj["Body"] as stream:
-        if obj.get("Metadata", {}).get("authorized-upload") != "true":
-            return
-        job = json.load(stream)
-    if (job.get("job_id"), job.get("status"), job.get("stage")) != (job_id, "pending", "upload"):
+    db = jobs.table()
+    job = jobs.read(db, "job#" + job_id)
+    if (not job or job["key"] != key or job["job_id"] != job_id or job["stage"] != "upload"
+            or jobs.state(job, jobs.now()) != "pending"):
         return
 
     head = s3.head_object(Bucket=bucket, Key=key)
-    if event_object.get("eTag") and event_object["eTag"].strip('"') != head["ETag"].strip('"'):
+    etag = head["ETag"]
+    if event_object["eTag"].strip('"') != etag.strip('"'):
         return
-    if head.get("ContentType") != "video/mp4":
-        fail(s3, bucket, status_key, dict(job), obj["ETag"], "Expected an MP4 video")
-        return
-    size = int(head.get("ContentLength", 0))
-    if not 0 < size <= env("MAX_VIDEO_BYTES", 104857600, int):
-        fail(s3, bucket, status_key, dict(job), obj["ETag"], "Invalid video size")
+    if not jobs.transition(db, job, "processing", etag):
         return
 
-    processing = {**job, "status": "processing", "stage": "transcription"}
+    path = Path(tempfile.gettempdir()) / Path(key).name
+    message = None
     try:
-        put_status(s3, bucket, status_key, processing, obj["ETag"])
-    except ClientError as exc:
-        if exc.response["Error"]["Code"] == "PreconditionFailed":
-            return
-        raise
-
-    path = Path(tempfile.gettempdir()) / f"{job_id}.mp4"
-    try:
-        with path.open("wb") as handle:
-            s3.download_fileobj(bucket, key, handle)
-        transcript = transcribe(str(path), job_id, context)
+        jobs.mirror(s3, bucket, job)
+        if head.get("ContentType") != job["content_type"]:
+            raise ValueError("Unexpected video type")
+        size = head.get("ContentLength", 0)
+        if not 0 < size <= jobs.max_bytes() or size != job["size_bytes"]:
+            raise ValueError("Invalid video size")
+        obj = s3.get_object(Bucket=bucket, Key=key, IfMatch=etag)
+        with obj["Body"] as stream, path.open("wb") as handle:
+            shutil.copyfileobj(stream, handle, length=1024 * 1024)
+        if path.stat().st_size != size:
+            raise ValueError("Invalid video size")
+        transcript = transcribe(str(path), job_id, context, job)
         s3.put_object(Bucket=bucket, Key=f"transcripts/{job_id}.json",
                       Body=json.dumps(transcript, ensure_ascii=False).encode(),
-                      ContentType="application/json")
-        current = s3.get_object(Bucket=bucket, Key=status_key)
-        with current["Body"] as stream:
-            latest = json.load(stream)
-        if (latest.get("job_id"), latest.get("status"), latest.get("stage")) != (job_id, "processing", "transcription"):
-            return
-        done = {**latest, "status": "processing", "stage": "video_analysis"}
-        done.pop("error", None)
-        put_status(s3, bucket, status_key, done, current["ETag"])
-        log.info("job_done", extra={"job_id": job_id, "total_seconds": round(time.perf_counter() - started, 3)})
-    except ClientError as exc:
-        code = exc.response["Error"]["Code"]
-        if code in RETRYABLE or code.endswith("ServiceException"):
-            raise
-        log.warning("permanent_aws_failure", extra={"job_id": job_id, "aws_code": code})
-        try:
-            current = s3.get_object(Bucket=bucket, Key=status_key)
-            with current["Body"] as stream:
-                latest = json.load(stream)
-            if latest.get("status") == "processing" and latest.get("stage") == "transcription":
-                fail(s3, bucket, status_key, latest, current["ETag"], "Could not transcribe video")
-        except ClientError:
-            log.warning("status_update_failed", extra={"job_id": job_id})
-    except (ValueError, RuntimeError, OSError) as exc:
+                      ContentType="application/json", IfNoneMatch="*")
+    except (BotoCoreError, ClientError):
+        raise
+    except Exception as exc:  # noqa: BLE001 - terminalize decoder/model failure without exposing detail
         log.warning("transcription_failed", extra={"job_id": job_id, "error": type(exc).__name__})
-        try:
-            current = s3.get_object(Bucket=bucket, Key=status_key)
-            with current["Body"] as stream:
-                latest = json.load(stream)
-            if latest.get("status") == "processing" and latest.get("stage") == "transcription":
-                message = str(exc) if str(exc) in {
-                    "Expected an MP4 video", "Invalid video size", "Video exceeds maximum duration",
-                    "Video has no playable media", "No speech detected",
-                } else "Could not transcribe video"
-                fail(s3, bucket, status_key, latest, current["ETag"], message)
-        except ClientError:
-            log.warning("status_update_failed", extra={"job_id": job_id})
+        message = str(exc) if str(exc) in {
+            "Unexpected video type", "Invalid video size", "Video exceeds maximum duration",
+            "Video has no playable media", "No speech detected", "Duration mismatch",
+        } else "Could not transcribe video"
     finally:
         path.unlink(missing_ok=True)
+    next_state = "failed" if message else "processing"
+    if jobs.transition(db, job, next_state, etag):
+        jobs.mirror(s3, bucket, job, message)
+        log.info("job_done", extra={"job_id": job_id, "total_seconds": round(time.perf_counter() - started, 3)})
 
 
 def handler(event, context):
     bucket = env("VIDEO_BUCKET")
+    if not bucket or not isinstance(event, dict) or not isinstance(event.get("Records"), list):
+        return
     s3 = boto3.client("s3")
     retry = False
     for record in event.get("Records", []):
-        source = record.get("s3", {})
-        if not record.get("eventName", "").startswith("ObjectCreated:"):
+        try:
+            source = record["s3"]
+            if record["eventName"] != "ObjectCreated:Put" or source["bucket"]["name"] != bucket:
+                continue
+            event_object = source["object"]
+            if not isinstance(event_object["eTag"], str) or not isinstance(event_object["key"], str):
+                continue
+            match = UPLOAD.fullmatch(unquote_plus(event_object["key"]))
+        except (KeyError, TypeError):
             continue
-        if source.get("bucket", {}).get("name") != bucket:
-            continue
-        event_object = source.get("object", {})
-        match = UPLOAD.fullmatch(unquote_plus(event_object.get("key", "")))
         if not match:
             log.warning("invalid_upload_key")
             continue

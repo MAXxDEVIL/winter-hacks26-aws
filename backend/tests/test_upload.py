@@ -10,30 +10,18 @@ from botocore.exceptions import ClientError
 
 from backend.api.handler import handler
 
-
-BODY = json.dumps({"filename": "recipe.MP4", "content_type": "video/mp4"})
-
-
-@pytest.fixture
-def upload(monkeypatch):
-    token = uuid4().hex
-    monkeypatch.setenv("UPLOAD_AUTH_TOKEN", token)
-    return {"routeKey": "POST /upload", "headers": {"authorization": f"Bearer {token}"}}
-
-
-@pytest.mark.parametrize("header", ["", "Bearer wrong", "Basic wrong", "Bearer गैर"])
-def test_unauthorized(upload, header):
-    upload["headers"]["authorization"] = header
-    assert handler(upload, None)["statusCode"] == 401
-
-
-def test_missing_token(upload, monkeypatch):
-    monkeypatch.delenv("UPLOAD_AUTH_TOKEN")
-    assert handler(upload, None)["statusCode"] == 401
+BODY = json.dumps({"filename": "recipe.MP4", "content_type": "video/mp4",
+                   "browser_id": str(uuid4()), "idempotency_key": str(uuid4()),
+                   "source": "upload", "size_bytes": 100, "duration_seconds": 10})
 
 
 @pytest.fixture
-def put(monkeypatch):
+def upload(db):
+    return {"routeKey": "POST /upload", "requestContext": {"http": {"sourceIp": "192.0.2.1"}}}
+
+
+@pytest.fixture
+def put(monkeypatch, db):
     monkeypatch.setenv("VIDEO_BUCKET", "test-videos")
     session = boto3.Session("test", "secret", region_name="ap-south-1")
     put = Mock()
@@ -50,11 +38,14 @@ def put(monkeypatch):
 def test_upload(put, upload):
     ids = set()
     for encoded in (False, True):
-        body = base64.b64encode(BODY.encode()).decode() if encoded else BODY
+        fresh = json.dumps({**json.loads(BODY), "browser_id": str(uuid4()), "idempotency_key": str(uuid4())})
+        body = base64.b64encode(fresh.encode()).decode() if encoded else fresh
         result = handler({**upload, "body": body, "isBase64Encoded": encoded}, None)
         assert result["statusCode"] == 200
         data = json.loads(result["body"])
-        assert set(data) == {"job_id", "upload_url", "content_type"}
+        assert set(data) == {"job_id", "upload_url", "content_type", "job_token", "expires_in", "remaining_daily_uploads"}
+        assert len(bytes.fromhex(data["job_token"])) == 32
+        assert data["remaining_daily_uploads"] == 2 - len(ids)
         assert data["content_type"] == "video/mp4"
         job = data["job_id"]
         assert UUID(job).version == 4
@@ -65,7 +56,7 @@ def test_upload(put, upload):
         assert url.path == f"/uploads/{job}.mp4"
         query = parse_qs(url.query)
         assert query["X-Amz-Expires"] == ["900"]
-        assert query["X-Amz-SignedHeaders"] == ["content-type;host"]
+        assert query["X-Amz-SignedHeaders"] == ["content-length;content-type;host;if-none-match"]
         status = put.call_args.kwargs
         assert status["Bucket"] == "test-videos"
         assert status["Key"] == f"status/{job}.json"
@@ -77,7 +68,7 @@ def test_upload(put, upload):
 
 @pytest.mark.parametrize("body", [
     None, "{", "[]", "{}", '{"filename":"a.mp4"}',
-    *[json.dumps({"filename": name, "content_type": "video/mp4"})
+    *[json.dumps({**json.loads(BODY), "filename": name})
       for name in (None, 1, "", ".mp4", "../a.mp4", "a.mov")],
     BODY.replace("video/mp4", "image/png"),
 ])
