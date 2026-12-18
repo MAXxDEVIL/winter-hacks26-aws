@@ -6,42 +6,58 @@ An AWS-powered application that transforms traditional cooking videos into begin
 
 ```mermaid
 flowchart TD
-    subgraph FE[Developer 1 - Frontend]
-        UI[React + Vite application]
-        HOST[AWS Amplify Hosting]
+    subgraph FE["Developer 1 - Frontend"]
+        HOST["AWS Amplify Hosting"]
+        UI["React + Vite Application"]
         HOST --> UI
     end
 
-    subgraph BE[Developer 2 - Backend and Cloud]
-        API[Amazon API Gateway]
-        L1[Lambda: API handler]
-        DDB[(DynamoDB guest/job table)]
-        S3[(Private Amazon S3 bucket)]
-        D[Lambda: Dispatcher]
-        SF[Step Functions: Standard workflow]
-        P[Lambda: PrepareMedia]
-        W[Lambda: TranscriptionWorker chunk]
-        M[Lambda: MergeTranscript]
-        F[Lambda: Finalize]
-        EB[Amazon EventBridge]
-        CW[Amazon CloudWatch]
+    subgraph BE["Developer 2 - Backend and Cloud"]
+        API["Amazon API Gateway"]
+        L1["Lambda: API Handler"]
+        DDB[("Amazon DynamoDB<br/>Guest Quotas and Job State")]
+        S3[("Private Amazon S3 Bucket")]
+        D["Lambda: Dispatcher"]
+        EB["Amazon EventBridge"]
+        CW["Amazon CloudWatch"]
+
+        subgraph SF["AWS Step Functions - Standard Workflow"]
+            P["Lambda: PrepareMedia"]
+            MAP["Inline Map<br/>Maximum Concurrency: 5"]
+            W["Lambda: TranscriptionWorker"]
+            M["Lambda: MergeTranscript"]
+            F["Lambda: Finalize"]
+
+            P --> MAP
+            MAP -->|"Parallel audio chunks"| W
+            W -->|"All chunks completed"| M
+            M --> F
+        end
+
         API --> L1
-        L1 -->|Atomic quota + job state| DDB
-        L1 -->|Presigned upload/read URLs, status, recipes| S3
-        S3 -->|Object created: uploads/| D
-        D -->|StartExecution job_id| SF
-        SF --> P
-        SF -->|Inline Map| W
-        SF --> M
-        SF --> F
-        D -->|Claim exact object| DDB
-        P -->|Chunk lease + manifest| DDB
-        P -->|16 kHz mono FLAC chunks| S3
-        W -->|Chunk transcript| S3
-        M -->|Final transcript| S3
-        F -->|Status + lease release| DDB
-        F -->|Status JSON| S3
-        EB -->|Execution failed/aborted/timed out| F
+
+        L1 -->|"Atomic quotas and job reservation"| DDB
+        L1 -->|"Presigned URLs and artifact retrieval"| S3
+
+        S3 -->|"Object created in uploads prefix"| D
+        D -->|"Claim uploaded object"| DDB
+        D -->|"Start execution using job ID"| P
+
+        P -->|"Execution lease and manifest"| DDB
+        P -->|"16 kHz mono FLAC chunks"| S3
+
+        S3 -->|"Read audio chunks"| W
+        W -->|"Save individual chunk transcripts"| S3
+
+        S3 -->|"Read chunk transcripts"| M
+        M -->|"Save merged timestamped transcript"| S3
+
+        F -->|"Update job state and manage lease"| DDB
+        F -->|"Save status JSON"| S3
+
+        SF -->|"Execution status events"| EB
+        EB -->|"Failed, aborted or timed out"| F
+
         L1 -.-> CW
         D -.-> CW
         P -.-> CW
@@ -50,22 +66,40 @@ flowchart TD
         F -.-> CW
     end
 
-    subgraph AI[Developer 3 - AI and Multimodal Processing]
-        L3[Lambda: Generate recipe]
-        AG[Strands Agent]
-        BR[Amazon Bedrock - Nova]
+    subgraph AI["Developer 3 - AI and Multimodal Processing"]
+        L3["Lambda: Generate Recipe"]
+        AG["Strands Agent"]
+        BR["Amazon Bedrock - Nova"]
+
         L3 --> AG
-        AG -->|Video analysis and recipe reasoning| BR
-        BR -->|Visual observations and model response| AG
-        AG -->|Validated recipe| L3
+        AG -->|"Video analysis and recipe reasoning"| BR
+        BR -->|"Visual observations and model response"| AG
+        AG -->|"Structured recipe"| L3
     end
 
-    UI -->|Request upload URL, poll status, fetch recipe| API
-    UI -->|Direct presigned video upload| S3
-    EB -->|Completed transcription (Phase 6)| L3
-    S3 -->|Video and timestamped transcript| L3
-    L3 -->|Save recipe and status JSON| S3
+    UI -->|"Request upload URL, poll status, fetch recipe"| API
+    API -->|"Upload credentials, status and recipe"| UI
+    UI -->|"Direct presigned video upload"| S3
+
+    EB -.->|"Successful transcription - Phase 6"| L3
+    S3 -.->|"Original video and timestamped transcript"| L3
+    L3 -.->|"Save generated recipe and status JSON"| S3
+    L3 -.->|"Update final job state"| DDB
     L3 -.-> CW
+
+    classDef frontend fill:#dbeafe,stroke:#2563eb,color:#172554
+    classDef compute fill:#ffedd5,stroke:#ea580c,color:#431407
+    classDef storage fill:#dcfce7,stroke:#16a34a,color:#052e16
+    classDef orchestration fill:#fce7f3,stroke:#db2777,color:#500724
+    classDef monitoring fill:#f3f4f6,stroke:#6b7280,color:#111827
+    classDef planned fill:#ede9fe,stroke:#7c3aed,color:#2e1065,stroke-dasharray:5 5
+
+    class HOST,UI frontend
+    class API,L1,D,P,W,M,F compute
+    class DDB,S3 storage
+    class MAP,EB orchestration
+    class CW monitoring
+    class L3,AG,BR planned
 ```
 
 Guest flow: browser generates UUID v4 and sends `POST /upload` with upload metadata. API validates request, reads source IP from API Gateway request context, hashes IP with a Secrets Manager key, reserves quota atomically in DynamoDB (3/IP/day, 3/browser/day, 50/global/day IST, 1 active browser job), writes pending status to S3, and returns a per-job bearer token plus presigned S3 PUT URL. Browser uploads directly to S3 with signed `Content-Type`, `Content-Length`, and `If-None-Match: *`. S3 `ObjectCreated:Put` triggers Dispatcher. Dispatcher claims the exact object and starts one Standard execution named `job_id`. PrepareMedia streams the video through PyAV, validates media, writes overlapping 16 kHz mono FLAC chunks, then Step Functions fans out bounded Inline Map chunk transcription. MergeTranscript shifts local word times to video time, splits overlap at each midpoint, removes duplicates, and writes one `transcripts/{job_id}.json`. Finalize moves the job to `processing/video_analysis` or releases the lease on failure. Frontend polls status/recipe with `Authorization: Bearer <job_token>`.
