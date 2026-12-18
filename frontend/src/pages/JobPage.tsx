@@ -1,4 +1,4 @@
-import { useEffect, useMemo } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { useNavigate, useParams } from 'react-router'
 import { AlertCircleIcon, CheckCircle2Icon, Loader2Icon } from 'lucide-react'
@@ -11,11 +11,37 @@ import {
   CardHeader,
   CardTitle,
 } from '@/components/ui/card'
+import { Input } from '@/components/ui/input'
 import { Progress } from '@/components/ui/progress'
 import { ApiError, getJobStatus, getRecipe } from '../lib/api'
 import type { JobStage, JobStatus } from '../lib/api'
 import { patchHistory, getHistory } from '../lib/storage/history'
 import type { HistoryRecord } from '../lib/storage/history'
+
+type IngredientEdit = { quantity: string; unit: string }
+type IngredientEdits = Record<string, IngredientEdit>
+
+function editsKey(jobId: string) {
+  return `chopframe:ingredient-edits:${jobId}`
+}
+
+function readEdits(jobId: string): IngredientEdits {
+  if (typeof window === 'undefined' || !jobId) return {}
+  try {
+    const raw = window.localStorage.getItem(editsKey(jobId))
+    if (!raw) return {}
+    const parsed = JSON.parse(raw) as unknown
+    if (!parsed || typeof parsed !== 'object') return {}
+    return parsed as IngredientEdits
+  } catch {
+    return {}
+  }
+}
+
+function writeEdits(jobId: string, edits: IngredientEdits) {
+  if (typeof window === 'undefined' || !jobId) return
+  window.localStorage.setItem(editsKey(jobId), JSON.stringify(edits))
+}
 
 type UiStage =
   | 'upload'
@@ -56,6 +82,12 @@ function labelFor(ui: UiStage): string {
 export default function JobPage() {
   const { jobId = '' } = useParams()
   const navigate = useNavigate()
+  const videoRef = useRef<HTMLVideoElement | null>(null)
+  const [editOverrides, setEditOverrides] = useState<
+    Record<string, IngredientEdits>
+  >({})
+  const storedEdits = useMemo(() => (jobId ? readEdits(jobId) : {}), [jobId])
+  const edits = editOverrides[jobId] ?? storedEdits
 
   const historyQuery = useQuery({
     queryKey: ['history', jobId],
@@ -136,6 +168,26 @@ export default function JobPage() {
     a.download = `${(recipe.title || 'recipe').replace(/[^a-z0-9]+/gi, '-').toLowerCase()}.json`
     a.click()
     URL.revokeObjectURL(url)
+  }
+
+  function updateEdit(
+    index: number,
+    field: 'quantity' | 'unit',
+    value: string,
+  ) {
+    const key = String(index)
+    const base = editOverrides[jobId] ?? storedEdits
+    const current = base[key] ?? { quantity: '', unit: '' }
+    const next = { ...base, [key]: { ...current, [field]: value } }
+    setEditOverrides((prev) => ({ ...prev, [jobId]: next }))
+    writeEdits(jobId, next)
+  }
+
+  function seekTo(seconds: number) {
+    const video = videoRef.current
+    if (!video) return
+    video.currentTime = seconds
+    void video.play().catch(() => {})
   }
 
   return (
@@ -266,29 +318,89 @@ export default function JobPage() {
               </Alert>
             )}
 
+            {recipeQuery.data.playbackUrl && (
+              <div className="space-y-2">
+                <h2 className="text-xl">Video</h2>
+                <video
+                  ref={videoRef}
+                  controls
+                  playsInline
+                  preload="metadata"
+                  src={recipeQuery.data.playbackUrl}
+                  className="w-full border-2 border-border bg-black shadow-shadow"
+                >
+                  <track kind="captions" />
+                </video>
+                <p className="text-sm text-foreground/70">
+                  Use step timestamps to jump to moments.
+                </p>
+              </div>
+            )}
+
             <div>
               <h2 className="text-xl mb-3">Ingredients</h2>
               <ul className="space-y-2">
-                {recipeQuery.data.ingredients.map((ing, i) => (
-                  <li
-                    key={i}
-                    className="border-2 border-border bg-secondary-background p-3 shadow-shadow"
-                  >
-                    <div className="font-heading">{ing.name}</div>
-                    <div className="text-sm">
-                      {[ing.quantity, ing.unit]
-                        .filter((v) => v !== null && v !== '')
-                        .join(' ') || 'Amount unknown'}
-                      {' · '}
-                      <span className="uppercase">{ing.measurementStatus}</span>
-                    </div>
-                    {ing.originalText && (
-                      <div className="text-sm text-foreground/70">
-                        “{ing.originalText}”
+                {recipeQuery.data.ingredients.map((ing, i) => {
+                  const edit = edits[String(i)]
+                  const quantity =
+                    edit?.quantity ??
+                    (ing.quantity === null ? '' : String(ing.quantity))
+                  const unit = edit?.unit ?? ing.unit ?? ''
+                  const uncertain = ing.measurementStatus !== 'stated'
+                  const edited =
+                    !!edit && (edit.quantity !== '' || edit.unit !== '')
+                  return (
+                    <li
+                      key={i}
+                      className="border-2 border-border bg-secondary-background p-3 shadow-shadow"
+                    >
+                      <div className="font-heading">{ing.name}</div>
+                      <div className="text-sm">
+                        {[quantity, unit].filter((v) => v !== '').join(' ') ||
+                          'Amount unknown'}
+                        {' · '}
+                        <span className="uppercase">
+                          {ing.measurementStatus}
+                        </span>
+                        {edited ? ' · edited locally' : ''}
                       </div>
-                    )}
-                  </li>
-                ))}
+                      {ing.originalText && (
+                        <div className="text-sm text-foreground/70">
+                          “{ing.originalText}”
+                        </div>
+                      )}
+                      {uncertain && (
+                        <div className="mt-3 grid gap-2 sm:grid-cols-2">
+                          <label className="text-sm">
+                            <span className="mb-1 block font-base">
+                              Quantity
+                            </span>
+                            <Input
+                              value={quantity}
+                              onChange={(e) =>
+                                updateEdit(i, 'quantity', e.target.value)
+                              }
+                              inputMode="decimal"
+                              placeholder="Quantity"
+                              aria-label={`${ing.name} quantity`}
+                            />
+                          </label>
+                          <label className="text-sm">
+                            <span className="mb-1 block font-base">Unit</span>
+                            <Input
+                              value={unit}
+                              onChange={(e) =>
+                                updateEdit(i, 'unit', e.target.value)
+                              }
+                              placeholder="Unit"
+                              aria-label={`${ing.name} unit`}
+                            />
+                          </label>
+                        </div>
+                      )}
+                    </li>
+                  )
+                })}
               </ul>
             </div>
 
@@ -303,9 +415,26 @@ export default function JobPage() {
                     <div className="font-heading">Step {step.stepNumber}</div>
                     <p className="mt-1">{step.instruction}</p>
                     <div className="mt-2 text-sm text-foreground/70">
-                      {typeof step.timestampSeconds === 'number'
-                        ? `Timestamp: ${formatTime(step.timestampSeconds)}`
-                        : 'Timestamp: not available'}
+                      {typeof step.timestampSeconds === 'number' ? (
+                        recipeQuery.data.playbackUrl ? (
+                          <button
+                            type="button"
+                            className="underline underline-offset-4 font-base min-h-11 sm:min-h-0"
+                            onClick={() =>
+                              seekTo(step.timestampSeconds as number)
+                            }
+                          >
+                            Jump to {formatTime(step.timestampSeconds)}
+                          </button>
+                        ) : (
+                          <span>
+                            Timestamp: {formatTime(step.timestampSeconds)}{' '}
+                            (video unavailable)
+                          </span>
+                        )
+                      ) : (
+                        <span>Timestamp: not available</span>
+                      )}
                       {step.visualCue ? ` · Cue: ${step.visualCue}` : ''}
                     </div>
                   </li>

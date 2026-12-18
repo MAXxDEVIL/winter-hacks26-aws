@@ -17,7 +17,10 @@ export default defineConfig({
           `    <link rel="canonical" href="${site}/" />`,
           `    <meta property="og:url" content="${site}/" />`,
         ].join('\n')
-        return html.replace('    <meta name="robots"', tags + '\n    <meta name="robots"')
+        return html.replace(
+          '    <meta name="robots"',
+          tags + '\n    <meta name="robots"',
+        )
       },
     },
   ],
