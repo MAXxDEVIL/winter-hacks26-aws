@@ -23,10 +23,6 @@ import {
   validateVideoMeta,
 } from '../features/upload/uploadFlow'
 import type { UploadProgress } from '../features/upload/uploadFlow'
-import {
-  canCompressInBrowser,
-  compressVideoFile,
-} from '../lib/media/compressVideo'
 import type { CompressionProgress } from '../lib/media/compressVideo'
 import {
   formatBytes,
@@ -112,7 +108,8 @@ export default function UploadPage() {
 
   useEffect(() => {
     let active = true
-    void canCompressInBrowser()
+    void import('../lib/media/compressVideo')
+      .then(({ canCompressInBrowser }) => canCompressInBrowser())
       .then((result) => {
         if (!active) return
         setCompressionSupported(result.ok)
@@ -269,6 +266,7 @@ export default function UploadPage() {
       message: 'Checking video...',
     })
     try {
+      const { compressVideoFile } = await import('../lib/media/compressVideo')
       const result = await compressVideoFile(file, {
         signal: controller.signal,
         onProgress: setCompression,

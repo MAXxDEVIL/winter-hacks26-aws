@@ -10,7 +10,8 @@ const patchHistory = vi.fn()
 const getHistory = vi.fn()
 
 vi.mock('../lib/api', async () => {
-  const actual = await vi.importActual<typeof import('../lib/api')>('../lib/api')
+  const actual =
+    await vi.importActual<typeof import('../lib/api')>('../lib/api')
   return {
     ...actual,
     getJobStatus: (...args: unknown[]) => getJobStatus(...args),
@@ -44,7 +45,13 @@ describe('JobPage', () => {
     getRecipe.mockReset()
     patchHistory.mockReset()
     getHistory.mockReset()
-    getHistory.mockResolvedValue({ jobId: 'job-1', title: 'Saved job', status: 'processing', createdAt: '', updatedAt: '' })
+    getHistory.mockResolvedValue({
+      jobId: 'job-1',
+      title: 'Saved job',
+      status: 'processing',
+      createdAt: '',
+      updatedAt: '',
+    })
     patchHistory.mockResolvedValue(null)
   })
 
@@ -61,15 +68,32 @@ describe('JobPage', () => {
       jobId: 'job-1',
       title: 'Mock Pancakes',
       summary: 'Tasty',
-      ingredients: [{ name: 'Egg', quantity: 2, unit: null, measurementStatus: 'stated', originalText: '2 eggs' }],
-      steps: [{ stepNumber: 1, instruction: 'Mix.', timestampSeconds: 5, visualCue: null }],
+      ingredients: [
+        {
+          name: 'Egg',
+          quantity: 2,
+          unit: null,
+          measurementStatus: 'stated',
+          originalText: '2 eggs',
+        },
+      ],
+      steps: [
+        {
+          stepNumber: 1,
+          instruction: 'Mix.',
+          timestampSeconds: 5,
+          visualCue: null,
+        },
+      ],
       playbackUrl: null,
       warnings: [],
     })
 
     renderPage()
 
-    expect(await screen.findByRole('heading', { name: 'Mock Pancakes' })).toBeInTheDocument()
+    expect(
+      await screen.findByRole('heading', { name: 'Mock Pancakes' }),
+    ).toBeInTheDocument()
     expect(screen.getByText('Egg')).toBeInTheDocument()
     expect(screen.getByText('Mix.')).toBeInTheDocument()
     await waitFor(() => expect(getRecipe).toHaveBeenCalled())
