@@ -11,6 +11,10 @@ export default defineConfig({
       '@': path.resolve(import.meta.dirname, './src'),
     },
   },
+  build: {
+    // mediabunny/compression is lazy-loaded on user action (see UploadPage)
+    chunkSizeWarningLimit: 650,
+  },
   test: {
     environment: 'jsdom',
     setupFiles: './src/test/setup.ts',
