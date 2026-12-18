@@ -42,7 +42,7 @@ function Navigation() {
             </NavLink>
             <NavLink
               to="/upload"
-              className="brutal-button brutal-button--primary"
+              className="inline-flex min-h-11 items-center justify-center rounded-base border-2 border-border bg-main px-4 py-2 font-base text-main-foreground shadow-shadow hover:translate-x-boxShadowX hover:translate-y-boxShadowY hover:shadow-none"
               onClick={() => setOpen(false)}
             >
               Upload video

@@ -30,6 +30,8 @@ export const presignUploadResponseSchema = z.object({
   objectKey: z.string().min(1),
   requiredHeaders: z.record(z.string(), z.string()).optional(),
   expiresAt: z.string().min(1),
+  remainingUploads: z.number().int().nonnegative().optional(),
+  dailyRemaining: z.number().int().nonnegative().optional(),
 })
 
 export const createJobRequestSchema = z.object({
@@ -46,6 +48,8 @@ export const jobStatusResponseSchema = z.object({
   progressPercent: z.number().min(0).max(100).nullable(),
   message: z.string().nullable(),
   updatedAt: z.string().min(1),
+  remainingUploads: z.number().int().nonnegative().optional(),
+  dailyRemaining: z.number().int().nonnegative().optional(),
 })
 
 export const recipeIngredientSchema = z.object({

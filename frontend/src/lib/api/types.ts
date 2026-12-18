@@ -16,6 +16,8 @@ export type PresignUploadResponse = {
   objectKey: string
   requiredHeaders?: Record<string, string>
   expiresAt: string
+  remainingUploads?: number
+  dailyRemaining?: number
 }
 
 export type CreateJobRequest = {
@@ -32,6 +34,8 @@ export type JobStatusResponse = {
   progressPercent: number | null
   message: string | null
   updatedAt: string
+  remainingUploads?: number
+  dailyRemaining?: number
 }
 
 export type RecipeIngredient = {

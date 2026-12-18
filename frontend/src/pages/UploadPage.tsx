@@ -18,6 +18,7 @@ import { isMockApiEnabled } from '../lib/api'
 import { env } from '../lib/env'
 import { runUploadFlow, validateVideoFile } from '../features/upload/uploadFlow'
 import type { UploadProgress } from '../features/upload/uploadFlow'
+import { ApiError } from '../lib/api/client'
 
 function formatBytes(bytes: number): string {
   if (bytes < 1024 * 1024) return `${Math.max(1, Math.round(bytes / 1024))} KB`
@@ -42,6 +43,7 @@ export default function UploadPage() {
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
   const [progress, setProgress] = useState<UploadProgress | null>(null)
+  const [remainingUploads, setRemainingUploads] = useState<number | null>(null)
   const previewUrl = useMemo(
     () => (file ? URL.createObjectURL(file) : null),
     [file],
@@ -76,14 +78,25 @@ export default function UploadPage() {
     setBusy(true)
     setError(null)
     try {
-      const jobId = await runUploadFlow(file, setProgress)
-      await navigate(`/jobs/${jobId}`)
+      const result = await runUploadFlow(file, setProgress)
+      if (typeof result.remainingUploads === 'number') {
+        setRemainingUploads(result.remainingUploads)
+      }
+      await navigate(`/jobs/${result.jobId}`)
     } catch (cause) {
-      setError(
-        cause instanceof Error && !(cause instanceof ZodError)
-          ? cause.message
-          : 'Upload failed. Check your connection and try again.',
-      )
+      if (cause instanceof ApiError) {
+        if (typeof cause.remainingUploads === 'number') {
+          setRemainingUploads(cause.remainingUploads)
+        }
+        setError(cause.message)
+        // best-effort: mark local history failed if we know job id later; none here
+      } else {
+        setError(
+          cause instanceof Error && !(cause instanceof ZodError)
+            ? cause.message
+            : 'Upload failed. Check your connection and try again.',
+        )
+      }
       setProgress(null)
     } finally {
       setBusy(false)
@@ -98,6 +111,11 @@ export default function UploadPage() {
         <p className="intro-copy">
           Choose a cooking video. We upload it and start recipe extraction.
         </p>
+        {remainingUploads !== null && (
+          <p className="text-sm font-base">
+            Daily uploads remaining: {remainingUploads}
+          </p>
+        )}
       </div>
 
       {isMockApiEnabled() && (
@@ -194,7 +212,7 @@ export default function UploadPage() {
       {error && (
         <Alert variant="destructive">
           <AlertCircleIcon />
-          <AlertTitle>Cannot use this file</AlertTitle>
+          <AlertTitle>Upload problem</AlertTitle>
           <AlertDescription>
             <p>{error}</p>
             <Button

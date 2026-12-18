@@ -1,9 +1,16 @@
 import { createJob, presignUpload, uploadToSignedUrl } from '../../lib/api'
 import { env } from '../../lib/env'
+import { getGuestId } from '../../lib/storage/guestId'
+import { saveHistory } from '../../lib/storage/history'
 
 export type UploadProgress = {
   phase: 'presign' | 'uploading' | 'creating-job' | 'done'
   percent: number | null
+}
+
+export type UploadResult = {
+  jobId: string
+  remainingUploads?: number
 }
 
 export function validateVideoFile(file: File): string | null {
@@ -23,7 +30,9 @@ export function validateVideoFile(file: File): string | null {
 export async function runUploadFlow(
   file: File,
   onProgress: (progress: UploadProgress) => void,
-): Promise<string> {
+): Promise<UploadResult> {
+  const guestId = getGuestId()
+  const startedAt = new Date().toISOString()
   onProgress({ phase: 'presign', percent: null })
   const presign = await presignUpload({
     filename: file.name,
@@ -31,23 +40,54 @@ export async function runUploadFlow(
     sizeBytes: file.size,
   })
 
-  onProgress({ phase: 'uploading', percent: 0 })
-  await uploadToSignedUrl(
-    presign.uploadUrl,
-    file,
-    file.type || 'video/mp4',
-    presign.requiredHeaders,
-    (percent) => onProgress({ phase: 'uploading', percent }),
-  )
-
-  onProgress({ phase: 'creating-job', percent: null })
-  await createJob({
+  const baseRecord = {
     jobId: presign.jobId,
-    objectKey: presign.objectKey,
-    originalFilename: file.name,
-    contentType: file.type || 'video/mp4',
+    jobAccessToken: presign.jobId,
+    title: file.name.replace(/\.[^.]+$/, '') || 'Untitled recipe',
+    createdAt: startedAt,
+    videoName: file.name,
+    sizeBytes: file.size,
+  }
+
+  await saveHistory({
+    ...baseRecord,
+    updatedAt: startedAt,
+    status: 'uploading',
   })
 
-  onProgress({ phase: 'done', percent: 100 })
-  return presign.jobId
+  try {
+    onProgress({ phase: 'uploading', percent: 0 })
+    await uploadToSignedUrl(
+      presign.uploadUrl,
+      file,
+      file.type || 'video/mp4',
+      presign.requiredHeaders,
+      (percent) => onProgress({ phase: 'uploading', percent }),
+    )
+
+    onProgress({ phase: 'creating-job', percent: null })
+    await createJob({
+      jobId: presign.jobId,
+      objectKey: presign.objectKey,
+      originalFilename: file.name,
+      contentType: file.type || 'video/mp4',
+    })
+    await saveHistory({
+      ...baseRecord,
+      updatedAt: new Date().toISOString(),
+      status: 'processing',
+    })
+
+    onProgress({ phase: 'done', percent: 100 })
+    void guestId
+    return { jobId: presign.jobId, remainingUploads: presign.remainingUploads }
+  } catch (error) {
+    await saveHistory({
+      ...baseRecord,
+      updatedAt: new Date().toISOString(),
+      status: 'failed',
+      error: error instanceof Error ? error.message : 'Upload failed.',
+    })
+    throw error
+  }
 }

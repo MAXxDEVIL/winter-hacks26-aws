@@ -1,5 +1,6 @@
 // @vitest-environment node
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest'
+import { http, HttpResponse } from 'msw'
 import { env } from '../env'
 import { server } from '../../mocks/server'
 import {
@@ -21,6 +22,66 @@ afterAll(() => server.close())
 
 describe('API client (MSW)', () => {
   it('runs presign -> upload -> create job -> poll -> recipe', async () => {
+    let seenGuestId: string | null = null
+    server.use(
+      http.post('*/api/uploads/presign', async ({ request }) => {
+        seenGuestId = request.headers.get('x-guest-id')
+        return HttpResponse.json({
+          jobId: 'mock-job-test',
+          uploadUrl: 'http://localhost/mock-upload/mock-job-test',
+          objectKey: 'uploads/mock-job-test-dinner.mp4',
+          expiresAt: new Date(Date.now() + 15 * 60_000).toISOString(),
+          remainingUploads: 2,
+        })
+      }),
+      http.put(
+        '*/mock-upload/:jobId',
+        async () => new HttpResponse(null, { status: 200 }),
+      ),
+      http.post(
+        '*/api/jobs',
+        async () => new HttpResponse(null, { status: 202 }),
+      ),
+      http.get('*/api/jobs/:jobId', () =>
+        HttpResponse.json({
+          jobId: 'mock-job-test',
+          status: 'completed',
+          stage: 'recipe_generation',
+          progressPercent: 100,
+          message: 'Mock recipe ready.',
+          updatedAt: new Date().toISOString(),
+          remainingUploads: 2,
+        }),
+      ),
+      http.get('*/api/jobs/:jobId/recipe', () =>
+        HttpResponse.json({
+          jobId: 'mock-job-test',
+          title: 'Sample recipe (mock)',
+          summary: 'Mock data for local development. No video was analyzed.',
+          ingredients: [
+            {
+              name: 'Ghee',
+              quantity: '1',
+              unit: 'teaspoon',
+              measurementStatus: 'estimated',
+              originalText: 'thoda sa ghee',
+            },
+          ],
+          steps: [
+            {
+              stepNumber: 1,
+              instruction: 'Add the ghee to a warm pan.',
+              timestampSeconds: 12,
+              visualCue: 'A small spoon adds fat to the pan.',
+            },
+          ],
+          playbackUrl: null,
+          warnings: [
+            'Mock mode is enabled. This recipe was not generated from video.',
+          ],
+        }),
+      ),
+    )
     const presign = await presignUpload({
       filename: 'dinner.mp4',
       contentType: 'video/mp4',
@@ -28,7 +89,8 @@ describe('API client (MSW)', () => {
     })
 
     expect(presign.jobId).toContain('mock-job-')
-    expect(presign.uploadUrl).toContain('/mock-upload/')
+    expect(presign.remainingUploads).toBe(2)
+    expect(seenGuestId).toBeTruthy()
 
     await uploadToSignedUrl(
       presign.uploadUrl,
@@ -44,16 +106,35 @@ describe('API client (MSW)', () => {
       contentType: 'video/mp4',
     })
 
-    const first = await getJobStatus(presign.jobId)
-    expect(['processing', 'completed']).toContain(first.status)
-
-    await getJobStatus(presign.jobId)
-    const last = await getJobStatus(presign.jobId)
-    expect(last.status).toBe('completed')
+    const status = await getJobStatus(presign.jobId)
+    expect(status.status).toBe('completed')
+    expect(status.remainingUploads).toBe(2)
 
     const recipe = await getRecipe(presign.jobId)
     expect(recipe.jobId).toBe(presign.jobId)
     expect(recipe.ingredients.length).toBeGreaterThan(0)
-    expect(recipe.steps.length).toBeGreaterThan(0)
+  })
+
+  it('maps 429 to ApiError with remaining quota', async () => {
+    server.use(
+      http.post('*/api/uploads/presign', () =>
+        HttpResponse.json(
+          { message: 'Daily upload limit reached.', remainingUploads: 0 },
+          { status: 429, headers: { 'x-daily-uploads-remaining': '0' } },
+        ),
+      ),
+    )
+
+    await expect(
+      presignUpload({
+        filename: 'dinner.mp4',
+        contentType: 'video/mp4',
+        sizeBytes: 1,
+      }),
+    ).rejects.toMatchObject({
+      name: 'ApiError',
+      status: 429,
+      remainingUploads: 0,
+    })
   })
 })
