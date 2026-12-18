@@ -6,6 +6,8 @@ function file(size: number, type = 'video/mp4', name = 'clip.mp4'): File {
   return new File([new Uint8Array(size)], name, { type })
 }
 
+const meta = { durationSec: 30, width: 1280, height: 720 }
+
 describe('uploadFlow compression gate', () => {
   it('needs compression when file exceeds upload limit', () => {
     expect(needsCompression(file(MAX_UPLOAD_BYTES + 1))).toBe(true)
@@ -13,9 +15,9 @@ describe('uploadFlow compression gate', () => {
   })
 
   it('blocks upload when file is still too large', () => {
-    expect(validateReadyForUpload(file(MAX_UPLOAD_BYTES + 1))).toMatch(
+    expect(validateReadyForUpload(file(MAX_UPLOAD_BYTES + 1), meta)).toMatch(
       /Compress/i,
     )
-    expect(validateReadyForUpload(file(1024))).toBeNull()
+    expect(validateReadyForUpload(file(1024), meta)).toBeNull()
   })
 })

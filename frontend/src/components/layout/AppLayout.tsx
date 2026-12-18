@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, Suspense } from 'react'
 import { Link, NavLink, Outlet, useLocation } from 'react-router'
-import { Button } from '@/components/ui/button'
+import { Button, buttonVariants } from '@/components/ui/button'
 import { Skeleton } from '@/components/ui/skeleton'
 
 function Navigation() {
@@ -42,7 +42,7 @@ function Navigation() {
             </NavLink>
             <NavLink
               to="/upload"
-              className="inline-flex min-h-11 items-center justify-center rounded-base border-2 border-border bg-main px-4 py-2 font-base text-main-foreground shadow-shadow hover:translate-x-boxShadowX hover:translate-y-boxShadowY hover:shadow-none"
+              className={buttonVariants({ variant: 'default' })}
               onClick={() => setOpen(false)}
             >
               Upload video

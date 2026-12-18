@@ -1,6 +1,6 @@
 import { useEffect, useMemo } from 'react'
 import { useQuery } from '@tanstack/react-query'
-import { useParams } from 'react-router'
+import { useNavigate, useParams } from 'react-router'
 import { AlertCircleIcon, CheckCircle2Icon, Loader2Icon } from 'lucide-react'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
@@ -55,6 +55,7 @@ function labelFor(ui: UiStage): string {
 
 export default function JobPage() {
   const { jobId = '' } = useParams()
+  const navigate = useNavigate()
 
   const historyQuery = useQuery({
     queryKey: ['history', jobId],
@@ -189,7 +190,7 @@ export default function JobPage() {
                     {isDone && !isCurrent ? (
                       <CheckCircle2Icon className="size-4" />
                     ) : isCurrent && !done && !failed ? (
-                      <Loader2Icon className="size-4 animate-spin" />
+                      <Loader2Icon className="size-4 animate-spin motion-reduce:animate-none" />
                     ) : (
                       <span>{i + 1}</span>
                     )}
@@ -314,12 +315,7 @@ export default function JobPage() {
 
             <div className="flex flex-col gap-3 sm:flex-row">
               <Button onClick={downloadRecipe}>Download recipe JSON</Button>
-              <Button
-                variant="neutral"
-                onClick={() => {
-                  window.location.href = '/upload'
-                }}
-              >
+              <Button variant="neutral" onClick={() => navigate('/upload')}>
                 Upload another
               </Button>
             </div>
@@ -329,12 +325,7 @@ export default function JobPage() {
 
       {!recipeQuery.data && (
         <div>
-          <Button
-            variant="neutral"
-            onClick={() => {
-              window.location.href = '/upload'
-            }}
-          >
+          <Button variant="neutral" onClick={() => navigate('/upload')}>
             Back to upload
           </Button>
         </div>

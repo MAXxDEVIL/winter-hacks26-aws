@@ -528,7 +528,7 @@ export default function UploadPage() {
       if (typeof result.remainingUploads === 'number') {
         setRemainingUploads(result.remainingUploads)
       }
-      await navigate(`/jobs/${result.jobId}`)
+      navigate(`/jobs/${result.jobId}`)
     } catch (cause) {
       if (cause instanceof ApiError) {
         if (typeof cause.remainingUploads === 'number') {
@@ -624,7 +624,12 @@ export default function UploadPage() {
                 clearSelection()
                 setError(null)
               }}
-              disabled={busy || compressing}
+              disabled={
+                busy ||
+                compressing ||
+                recordState === 'recording' ||
+                recordState === 'paused'
+              }
             >
               Record video
             </Button>

@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { Link } from 'react-router'
-import { Button } from '@/components/ui/button'
+import { Button, buttonVariants } from '@/components/ui/button'
 import {
   Card,
   CardContent,
@@ -10,6 +10,7 @@ import {
 } from '@/components/ui/card'
 import { deleteHistory, listHistory } from '../lib/storage/history'
 import type { HistoryRecord } from '../lib/storage/history'
+import { cn } from '@/lib/utils'
 
 function statusLabel(status: HistoryRecord['status']): string {
   if (status === 'uploading') return 'Uploading'
@@ -41,13 +42,7 @@ export default function HomePage() {
   }
 
   useEffect(() => {
-    let active = true
-    void listHistory().then((next) => {
-      if (active) setItems(next)
-    })
-    return () => {
-      active = false
-    }
+    void refresh()
   }, [])
 
   async function remove(jobId: string) {
@@ -67,7 +62,7 @@ export default function HomePage() {
         <div className="flex flex-col gap-3 sm:flex-row sm:items-center">
           <Link
             to="/upload"
-            className="inline-flex min-h-11 items-center justify-center rounded-base border-2 border-border bg-main px-8 py-2 font-base text-main-foreground shadow-shadow hover:translate-x-boxShadowX hover:translate-y-boxShadowY hover:shadow-none"
+            className={cn(buttonVariants({ size: 'lg' }), 'min-h-11')}
           >
             Upload a video
           </Link>
@@ -128,7 +123,10 @@ export default function HomePage() {
                 <div className="flex gap-2">
                   <Link
                     to={`/jobs/${item.jobId}`}
-                    className="inline-flex h-9 items-center justify-center whitespace-nowrap rounded-base border-2 border-border bg-secondary-background px-3 text-sm font-base text-foreground shadow-shadow hover:translate-x-boxShadowX hover:translate-y-boxShadowY hover:shadow-none"
+                    className={buttonVariants({
+                      variant: 'neutral',
+                      size: 'sm',
+                    })}
                   >
                     Open
                   </Link>
