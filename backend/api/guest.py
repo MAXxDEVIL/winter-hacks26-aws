@@ -64,7 +64,7 @@ def parse(event):
     size, duration = data["size_bytes"], data["duration_seconds"]
     if type(size) is not int or not 0 < size <= jobs.max_bytes():
         raise ValueError(f"Expected 1–{jobs.max_bytes()} bytes")
-    limit = jobs.max_seconds(data["source"])
+    limit = jobs.guest_seconds(data["source"])
     if type(duration) not in (int, float) or not 0 < duration <= limit:
         raise ValueError(f"Duration must be positive and at most {limit} seconds")
     return data, str(address)

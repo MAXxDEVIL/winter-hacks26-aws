@@ -1,0 +1,73 @@
+{
+  "StartAt": "Prepare",
+  "TimeoutSeconds": 3600,
+  "States": {
+    "Prepare": {
+      "Type": "Task",
+      "Resource": "${PrepareArn}",
+      "Parameters": {"job_id.$": "$.job_id", "arn.$": "$$.Execution.Id"},
+      "ResultPath": "$.media",
+      "Retry": [{
+        "ErrorEquals": ["Lambda.ServiceException", "Lambda.AWSLambdaException", "Lambda.SdkClientException", "Lambda.TooManyRequestsException", "ClientError", "EndpointConnectionError", "ReadTimeoutError", "ConnectionClosedError", "TransactionCanceledException"],
+        "IntervalSeconds": 3, "BackoffRate": 2, "MaxAttempts": 2
+      }],
+      "Catch": [{"ErrorEquals": ["States.ALL"], "ResultPath": "$.failure", "Next": "RecordFailure"}],
+      "Next": "Chunks"
+    },
+    "Chunks": {
+      "Type": "Map",
+      "ItemsPath": "$.media.chunks",
+      "MaxConcurrencyPath": "$.media.concurrency",
+      "ItemSelector": {"job_id.$": "$.job_id", "arn.$": "$$.Execution.Id", "chunk.$": "$$.Map.Item.Value"},
+      "ItemProcessor": {
+        "ProcessorConfig": {"Mode": "INLINE"},
+        "StartAt": "Transcribe",
+        "States": {
+          "Transcribe": {
+            "Type": "Task",
+            "Resource": "${WorkerArn}",
+            "Retry": [{
+              "ErrorEquals": ["Lambda.ServiceException", "Lambda.AWSLambdaException", "Lambda.SdkClientException", "Lambda.TooManyRequestsException", "ClientError", "EndpointConnectionError", "ReadTimeoutError", "ConnectionClosedError"],
+              "IntervalSeconds": 5, "BackoffRate": 2, "MaxAttempts": 2
+            }],
+            "End": true
+          }
+        }
+      },
+      "ResultPath": null,
+      "Catch": [{"ErrorEquals": ["States.ALL"], "ResultPath": "$.failure", "Next": "RecordFailure"}],
+      "Next": "Merge"
+    },
+    "Merge": {
+      "Type": "Task",
+      "Resource": "${MergeArn}",
+      "Parameters": {"job_id.$": "$.job_id", "arn.$": "$$.Execution.Id"},
+      "ResultPath": null,
+      "Retry": [{
+        "ErrorEquals": ["Lambda.ServiceException", "Lambda.AWSLambdaException", "Lambda.SdkClientException", "Lambda.TooManyRequestsException", "ClientError", "EndpointConnectionError", "ReadTimeoutError", "ConnectionClosedError"],
+        "IntervalSeconds": 3, "BackoffRate": 2, "MaxAttempts": 2
+      }],
+      "Catch": [{"ErrorEquals": ["States.ALL"], "ResultPath": "$.failure", "Next": "RecordFailure"}],
+      "Next": "Finalize"
+    },
+    "Finalize": {
+      "Type": "Task",
+      "Resource": "${FinalizeArn}",
+      "Parameters": {"job_id.$": "$.job_id", "arn.$": "$$.Execution.Id"},
+      "Retry": [{
+        "ErrorEquals": ["Lambda.ServiceException", "Lambda.AWSLambdaException", "Lambda.SdkClientException", "Lambda.TooManyRequestsException", "ClientError", "EndpointConnectionError", "ReadTimeoutError", "ConnectionClosedError", "TransactionCanceledException"],
+        "IntervalSeconds": 3, "BackoffRate": 2, "MaxAttempts": 2
+      }],
+      "Catch": [{"ErrorEquals": ["States.ALL"], "ResultPath": "$.failure", "Next": "RecordFailure"}],
+      "End": true
+    },
+    "RecordFailure": {
+      "Type": "Task",
+      "Resource": "${FinalizeArn}",
+      "Parameters": {"job_id.$": "$.job_id", "arn.$": "$$.Execution.Id", "error.$": "$.failure.Error"},
+      "Retry": [{"ErrorEquals": ["States.ALL"], "IntervalSeconds": 3, "BackoffRate": 2, "MaxAttempts": 3}],
+      "Next": "Failed"
+    },
+    "Failed": {"Type": "Fail", "Error": "TranscriptionFailed"}
+  }
+}

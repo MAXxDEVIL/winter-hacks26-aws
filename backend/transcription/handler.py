@@ -1,7 +1,6 @@
 import json
 import logging
 import os
-import re
 import shutil
 import tempfile
 import time
@@ -12,16 +11,17 @@ import boto3
 from botocore.exceptions import BotoCoreError, ClientError
 
 if __package__:
-    from backend.api import jobs
+    from backend.api import jobs, workflow
 
-    from .media import inspect_video
+    from .media import flac, inspect_video
 else:
     import jobs
-    from media import inspect_video
+    import workflow
+    from media import flac, inspect_video
 
 log = logging.getLogger(__name__)
 log.setLevel(logging.INFO)
-UPLOAD = re.compile(r"uploads/([0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12})\.(mp4|webm)")
+UPLOAD = workflow.UPLOAD
 MODEL = None
 MODEL_NAME = None
 
@@ -55,20 +55,24 @@ def check_budget(context):
 
 def transcribe(path, job_id, context=None, job=None):
     check_budget(context)
-    max_seconds = jobs.max_seconds(job["source"]) if job else env("MAX_VIDEO_SECONDS", 150, int)
+    max_seconds = jobs.guest_seconds(job["source"]) if job else env("MAX_VIDEO_SECONDS", 150, int)
     media_seconds = inspect_video(path, max_seconds, lambda: check_budget(context))
     if media_seconds > max_seconds:
         raise ValueError("Video exceeds maximum duration")
     if job and abs(media_seconds - float(job["duration"])) > 2:
         raise ValueError("Duration mismatch")
 
+    return recognize(path, job_id, context, media_seconds)
+
+
+def recognize(path, job_id, context, media_seconds, allow_silence=False):
     check_budget(context)
     model = load_model()
     check_budget(context)
     start = time.perf_counter()
     segments, info = model.transcribe(
         path,
-        language=env("LANGUAGE_CODE", "hi"),
+        language=os.environ.get("LANGUAGE_CODE", "hi") or None,
         task="transcribe",
         beam_size=env("BEAM_SIZE", 5, int),
         word_timestamps=True,
@@ -86,7 +90,7 @@ def transcribe(path, job_id, context=None, job=None):
                 "alternatives": [{"confidence": f"{max(0.0, min(1.0, word.probability)):.3f}", "content": word.word.strip()}],
                 "type": "pronunciation",
             })
-    if not items:
+    if not items and not allow_silence:
         raise ValueError("No speech detected")
     # Punctuation items carry no confidence or timestamps; never invent them.
     items.append({"alternatives": [{"content": "."}], "type": "punctuation"})
@@ -105,6 +109,73 @@ def transcribe(path, job_id, context=None, job=None):
                                    "inference_seconds": round(time.perf_counter() - start, 3),
                                    "segments": len(text), "words": len(items) - 1})
     return result
+
+
+def prepare(event, context):
+    db = jobs.table()
+    job = workflow.active(db, event)
+    workflow.renew(db, job)
+    s3 = boto3.client("s3")
+    jobs.mirror(s3, workflow.bucket(), job)
+    source = s3.get_object(Bucket=workflow.bucket(), Key=job["key"], IfMatch=job["object_etag"])
+    length, overlap = int(os.environ["CHUNK_SECONDS"]), int(os.environ["OVERLAP_SECONDS"])
+    with tempfile.TemporaryDirectory() as directory, tempfile.TemporaryFile() as pcm:
+        path = Path(directory) / Path(job["key"]).name
+        with source["Body"] as body, path.open("wb") as target:
+            if (source["ContentType"] != job["content_type"] or source["ETag"] != job["object_etag"]
+                    or not 0 < source["ContentLength"] == job["size_bytes"] <= jobs.max_bytes()):
+                raise ValueError("Invalid source")
+            shutil.copyfileobj(body, target, 1024 * 1024)
+        if path.stat().st_size != job["size_bytes"]:
+            raise ValueError("Invalid video size")
+        limit = jobs.guest_seconds(job["source"])
+        seconds = inspect_video(str(path), limit, lambda: check_budget(context), pcm)
+        if seconds > limit or abs(seconds - float(job["duration"])) > 2:
+            raise ValueError("Duration mismatch")
+        samples = pcm.tell() // 2
+        chunks = workflow.manifest(job["job_id"], samples, length, overlap)
+        tags = []
+        for chunk in chunks:
+            check_budget(context)
+            tags.append(workflow.put_once(s3, chunk["key"], flac(pcm, chunk), "audio/flac"))
+    change = workflow.update(
+        job, "SET samples=:samples, chunk_seconds=:length, overlap_seconds=:overlap, "
+        "total_chunks=:count, completed_chunks=if_not_exists(completed_chunks,:zero), chunk_etags=:tags",
+        samples=samples, length=length, overlap=overlap, count=len(chunks), zero=0, tags=tags,
+    )
+    change["ConditionExpression"] += " AND (attribute_not_exists(chunk_etags) OR chunk_etags=:tags)"
+    db.update_item(**change)
+    return {"chunks": chunks, "concurrency": int(os.environ["MAP_CONCURRENCY"])}
+
+
+def chunk_handler(event, context):
+    db = jobs.table()
+    job = workflow.active(db, event)
+    chunk = event["chunk"]
+    index = chunk["index"]
+    chunks = workflow.expected(job)
+    if type(index) is not int or not 0 <= index < len(chunks) or chunks[index] != chunk:
+        raise ValueError("Invalid chunk")
+    if index in job.get("done", set()):
+        return index
+    s3 = boto3.client("s3")
+    tag = job["chunk_etags"][index]
+    source = s3.get_object(Bucket=workflow.bucket(), Key=chunk["key"], IfMatch=tag)
+    with tempfile.NamedTemporaryFile(suffix=".flac") as path, source["Body"] as body:
+        shutil.copyfileobj(body, path)
+        path.flush()
+        result = recognize(path.name, job["job_id"], context, chunk["duration"], allow_silence=True)
+    identity = {"arn": event["arn"], "chunk": chunk, "etag": tag}
+    output = {**identity, "results": result["results"]}
+    workflow.put_once(s3, workflow.result_key(chunk), json.dumps(output, sort_keys=True).encode(), identity=identity)
+    change = workflow.update(job, "ADD done :done, completed_chunks :one", done={index}, one=1, index=index)
+    change["ConditionExpression"] += " AND NOT contains(done,:index)"
+    try:
+        db.update_item(**change)
+    except db.meta.client.exceptions.ConditionalCheckFailedException:
+        if index not in workflow.active(db, event).get("done", set()):
+            raise
+    return index
 
 
 def process(s3, bucket, key, job_id, event_object, context=None):

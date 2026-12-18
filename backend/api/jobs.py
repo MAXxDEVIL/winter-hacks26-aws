@@ -21,6 +21,14 @@ def max_seconds(source):
     return min(product[source], int(os.environ["MAX_VIDEO_SECONDS"]))
 
 
+def guest_seconds(source):
+    # Browser source labels cannot prove a recording was captured live.
+    ceiling = min(int(os.environ["UPLOAD_VIDEO_SECONDS"]), 600)
+    if os.environ.get("ALLOW_RECORDING_TESTS") == "true":
+        ceiling = 1200
+    return min(max_seconds(source), ceiling)
+
+
 def max_bytes():
     return min(300_000_000, int(os.environ["MAX_VIDEO_BYTES"]))
 
@@ -68,16 +76,18 @@ def transact(db, actions):
     db.meta.client.transact_write_items(TransactItems=actions)
 
 
-def transition(db, job, status, etag):
-    """Claim pending work once, or finish the exact claim and delete its own lock."""
+def transition(db, job, status, etag, execution_arn=None):
+    """Claim pending work once. Only legacy jobs can finish through this path."""
     timestamp = now()
-    claiming = status == "processing"
+    claiming = status == "processing" and job["status"] == "pending"
     previous = "pending" if claiming else "processing"
     deadline = timestamp + int(os.environ["CLAIM_SECONDS"]) if claiming else timestamp
     stage = "transcription" if claiming else ("transcription" if status == "failed" else "video_analysis")
-    condition = "#s = :previous AND deadline > :now AND #ttl > :now"
+    condition = "#s = :previous AND deadline > :now AND #ttl > :now AND attribute_not_exists(execution_arn)"
     if not claiming:
-        condition += " AND object_etag = :etag"
+        condition += " AND object_etag = :etag AND #stage = :current"
+        if status == "processing":
+            deadline = job["deadline"]
     update = {
         "Key": {"pk": job["pk"]},
         "ConditionExpression": condition,
@@ -88,6 +98,16 @@ def transition(db, job, status, etag):
             ":etag": etag, ":now": timestamp, ":deadline": deadline,
         },
     }
+    if not claiming:
+        update["ExpressionAttributeValues"][":current"] = "transcription"
+    if execution_arn:
+        update["UpdateExpression"] += ", execution_arn=:arn"
+        update["ExpressionAttributeValues"][":arn"] = execution_arn
+        update["ConditionExpression"] += " AND #stage=:upload AND #key=:key AND size_bytes=:size AND token_hash=:hash"
+        update["ExpressionAttributeNames"]["#key"] = "key"
+        update["ExpressionAttributeValues"].update({
+            ":upload": "upload", ":key": job["key"], ":size": job["size_bytes"], ":hash": job["token_hash"],
+        })
     lock = {
         "Key": {"pk": job["lock_pk"]},
         "ConditionExpression": "job_id = :job AND #ttl > :now",

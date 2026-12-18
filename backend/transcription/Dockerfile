@@ -21,5 +21,5 @@ size = os.environ.get("MODEL_SIZE", "small")
 snapshot_download(repos[size], local_dir="/opt/model")
 PY
 
-COPY transcription/handler.py transcription/media.py api/jobs.py .
-CMD ["handler.handler"]
+COPY transcription/handler.py transcription/media.py api/jobs.py api/workflow.py .
+CMD ["handler.chunk_handler"]

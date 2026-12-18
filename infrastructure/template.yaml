@@ -1,6 +1,6 @@
 AWSTemplateFormatVersion: '2010-09-09'
 Transform: AWS::Serverless-2016-10-31
-Description: Andaaz Se private guest uploads, transactional quotas and single-worker transcription.
+Description: Andaaz Se private guest uploads, transactional quotas and parallel transcription.
 Metadata:
   AWSToolsMetrics:
     AWSAgentToolkit: aws-cloudformation@3
@@ -56,7 +56,24 @@ Parameters:
     Type: Number
     Default: 150
     MinValue: 1
-    MaxValue: 300
+    MaxValue: 1200
+  AllowRecordingTests:
+    Type: String
+    Default: 'false'
+    AllowedValues: ['true', 'false']
+    Description: Only for isolated tests. Allows unverified guests to request the recording ceiling.
+  ChunkSeconds:
+    Type: Number
+    Default: 120
+    AllowedValues: [60, 90, 120, 150]
+  OverlapSeconds:
+    Type: Number
+    Default: 5
+    AllowedValues: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+  MapConcurrency:
+    Type: Number
+    Default: 5
+    AllowedValues: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
   LanguageCode:
     Type: String
     Default: hi
@@ -88,6 +105,7 @@ Globals:
         MAX_VIDEO_SECONDS: !Ref MaxVideoSeconds
         UPLOAD_VIDEO_SECONDS: !Ref UploadVideoSeconds
         RECORDING_SECONDS: !Ref RecordingSeconds
+        ALLOW_RECORDING_TESTS: !Ref AllowRecordingTests
 
 Resources:
   GuestKey:
@@ -120,13 +138,17 @@ Resources:
     Properties:
       NotificationConfiguration:
         LambdaConfigurations:
-          - Event: 's3:ObjectCreated:*'
-            Function: !GetAtt TranscriptionWorker.Arn
+          - Event: 's3:ObjectCreated:Put'
+            Function: !GetAtt Dispatcher.Arn
             Filter:
               S3Key:
                 Rules:
                   - Name: prefix
                     Value: uploads/
+      LifecycleConfiguration:
+        Rules:
+          - {Id: AudioChunks, Prefix: chunks/, Status: Enabled, ExpirationInDays: 1}
+          - {Id: ChunkTranscripts, Prefix: chunk-transcripts/, Status: Enabled, ExpirationInDays: 1}
       BucketEncryption:
         ServerSideEncryptionConfiguration:
           - ServerSideEncryptionByDefault:
@@ -316,24 +338,22 @@ Resources:
             Version: '2012-10-17'
             Statement:
               - Effect: Allow
-                Action: [dynamodb:GetItem, dynamodb:UpdateItem, dynamodb:DeleteItem]
+                Action: [dynamodb:GetItem, dynamodb:UpdateItem]
                 Resource: !GetAtt GuestJobs.Arn
                 Condition:
                   ForAllValues:StringLike:
-                    dynamodb:LeadingKeys: ['job#*', 'lock#*']
+                    dynamodb:LeadingKeys: ['job#*']
               - Effect: Allow
                 Action: [logs:CreateLogStream, logs:PutLogEvents]
                 Resource: !GetAtt TranscriptionLogs.Arn
               - Effect: Allow
                 Action: s3:GetObject
                 Resource:
-                  - !Sub 'arn:${AWS::Partition}:s3:::${ExistingBucketName}/uploads/*.mp4'
-                  - !Sub 'arn:${AWS::Partition}:s3:::${ExistingBucketName}/uploads/*.webm'
+                  - !Sub 'arn:${AWS::Partition}:s3:::${ExistingBucketName}/chunks/*.flac'
+                  - !Sub 'arn:${AWS::Partition}:s3:::${ExistingBucketName}/chunk-transcripts/*.json'
               - Effect: Allow
                 Action: s3:PutObject
-                Resource:
-                  - !Sub 'arn:${AWS::Partition}:s3:::${ExistingBucketName}/status/*.json'
-                  - !Sub 'arn:${AWS::Partition}:s3:::${ExistingBucketName}/transcripts/*.json'
+                Resource: !Sub 'arn:${AWS::Partition}:s3:::${ExistingBucketName}/chunk-transcripts/*.json'
 
   # New logical ID required: Lambda ZIP -> Image package type cannot update in place.
   TranscriptionWorker:
@@ -354,7 +374,6 @@ Resources:
         Variables:
           VIDEO_BUCKET: !Ref ExistingBucketName
           ACCOUNT_ID: !Ref AWS::AccountId
-          CLAIM_SECONDS: !Ref ClaimSeconds
           LANGUAGE_CODE: !Ref LanguageCode
           MODEL_SIZE: !Ref ModelSize
           MODEL_DIR: /opt/model
@@ -368,16 +387,195 @@ Resources:
       BuildArgs:
         MODEL_SIZE: !Ref ModelSize
 
+  PrepareMedia:
+    Type: AWS::Serverless::Function
+    Metadata:
+      DockerContext: ../backend
+      Dockerfile: transcription/Dockerfile
+      DockerTag: preparation
+      BuildArgs:
+        MODEL_SIZE: !Ref ModelSize
+      com.aws.cloudformation.Context: {why: Stream media through PyAV, must: [Never load Whisper in preparation]}
+    Properties:
+      PackageType: Image
+      ImageConfig:
+        Command: [handler.prepare]
+      Architectures: [x86_64]
+      MemorySize: 3008
+      Timeout: 900
+      EphemeralStorage: {Size: 1024}
+      LoggingConfig: {LogGroup: !Ref TranscriptionLogs, LogFormat: JSON}
+      Environment:
+        Variables:
+          VIDEO_BUCKET: !Ref ExistingBucketName
+          CHUNK_SECONDS: !Ref ChunkSeconds
+          OVERLAP_SECONDS: !Ref OverlapSeconds
+          MAP_CONCURRENCY: !Ref MapConcurrency
+      Policies:
+        - Statement:
+            - Effect: Allow
+              Action: [dynamodb:GetItem, dynamodb:UpdateItem]
+              Resource: !GetAtt GuestJobs.Arn
+              Condition:
+                ForAllValues:StringLike:
+                  dynamodb:LeadingKeys: ['job#*', 'lock#*']
+            - Effect: Allow
+              Action: s3:GetObject
+              Resource:
+                - !Sub 'arn:${AWS::Partition}:s3:::${ExistingBucketName}/uploads/*'
+                - !Sub 'arn:${AWS::Partition}:s3:::${ExistingBucketName}/chunks/*.flac'
+            - Effect: Allow
+              Action: s3:PutObject
+              Resource:
+                - !Sub 'arn:${AWS::Partition}:s3:::${ExistingBucketName}/chunks/*.flac'
+                - !Sub 'arn:${AWS::Partition}:s3:::${ExistingBucketName}/status/*.json'
+
+  MergeTranscript:
+    Type: AWS::Serverless::Function
+    Metadata:
+      com.aws.cloudformation.Context: {why: Assemble word timestamps, must: [Create the transcript once]}
+    Properties:
+      CodeUri: ../backend/api/
+      Runtime: python3.13
+      Handler: workflow.merge
+      Timeout: 120
+      MemorySize: 512
+      LoggingConfig: {LogGroup: !Ref TranscriptionLogs, LogFormat: JSON}
+      Environment:
+        Variables:
+          VIDEO_BUCKET: !Ref ExistingBucketName
+          ACCOUNT_ID: !Ref AWS::AccountId
+      Policies:
+        - Statement:
+            - Effect: Allow
+              Action: [dynamodb:GetItem, dynamodb:UpdateItem]
+              Resource: !GetAtt GuestJobs.Arn
+              Condition:
+                ForAllValues:StringLike:
+                  dynamodb:LeadingKeys: ['job#*']
+            - Effect: Allow
+              Action: s3:GetObject
+              Resource:
+                - !Sub 'arn:${AWS::Partition}:s3:::${ExistingBucketName}/chunk-transcripts/*.json'
+                - !Sub 'arn:${AWS::Partition}:s3:::${ExistingBucketName}/transcripts/*.json'
+            - Effect: Allow
+              Action: s3:PutObject
+              Resource: !Sub 'arn:${AWS::Partition}:s3:::${ExistingBucketName}/transcripts/*.json'
+
+  Finalize:
+    Type: AWS::Serverless::Function
+    Metadata:
+      com.aws.cloudformation.Context: {why: Finalize or fail the current workflow, must: [Keep successful browser locks]}
+    Properties:
+      CodeUri: ../backend/api/
+      Runtime: python3.13
+      Handler: workflow.finalize
+      Timeout: 30
+      LoggingConfig: {LogGroup: !Ref TranscriptionLogs, LogFormat: JSON}
+      Environment:
+        Variables:
+          VIDEO_BUCKET: !Ref ExistingBucketName
+      Policies:
+        - Statement:
+            - Effect: Allow
+              Action: [dynamodb:GetItem, dynamodb:UpdateItem]
+              Resource: !GetAtt GuestJobs.Arn
+              Condition:
+                ForAllValues:StringLike:
+                  dynamodb:LeadingKeys: ['job#*', 'lock#*']
+            - Effect: Allow
+              Action: dynamodb:DeleteItem
+              Resource: !GetAtt GuestJobs.Arn
+              Condition:
+                ForAllValues:StringLike:
+                  dynamodb:LeadingKeys: ['lock#*']
+            - Effect: Allow
+              Action: s3:PutObject
+              Resource: !Sub 'arn:${AWS::Partition}:s3:::${ExistingBucketName}/status/*.json'
+      Events:
+        WorkflowStopped:
+          Type: EventBridgeRule
+          Properties:
+            Pattern:
+              source: [aws.states]
+              detail-type: [Step Functions Execution Status Change]
+              detail:
+                stateMachineArn: [!Ref TranscriptionWorkflow]
+                status: [TIMED_OUT, ABORTED, FAILED]
+
+  TranscriptionWorkflow:
+    Type: AWS::Serverless::StateMachine
+    Metadata:
+      com.aws.cloudformation.Context: {why: Fan out bounded audio chunks, must: [Keep media and text out of state]}
+    Properties:
+      Type: STANDARD
+      DefinitionUri: transcription.asl.json
+      DefinitionSubstitutions:
+        PrepareArn: !GetAtt PrepareMedia.Arn
+        WorkerArn: !GetAtt TranscriptionWorker.Arn
+        MergeArn: !GetAtt MergeTranscript.Arn
+        FinalizeArn: !GetAtt Finalize.Arn
+      Policies:
+        - Statement:
+            - Effect: Allow
+              Action: lambda:InvokeFunction
+              Resource:
+                - !GetAtt PrepareMedia.Arn
+                - !GetAtt TranscriptionWorker.Arn
+                - !GetAtt MergeTranscript.Arn
+                - !GetAtt Finalize.Arn
+
+  Dispatcher:
+    Type: AWS::Serverless::Function
+    Metadata:
+      com.aws.cloudformation.Context: {why: Claim authorized uploads, must: [Use one Standard execution per job]}
+    Properties:
+      CodeUri: ../backend/api/
+      Runtime: python3.13
+      Handler: workflow.dispatch
+      Timeout: 30
+      LoggingConfig: {LogGroup: !Ref TranscriptionLogs, LogFormat: JSON}
+      Environment:
+        Variables:
+          VIDEO_BUCKET: !Ref ExistingBucketName
+          STATE_MACHINE_ARN: !Ref TranscriptionWorkflow
+          CLAIM_SECONDS: !Ref ClaimSeconds
+      Policies:
+        - Statement:
+            - Effect: Allow
+              Action: states:StartExecution
+              Resource: !Ref TranscriptionWorkflow
+            - Effect: Allow
+              Action: [dynamodb:GetItem, dynamodb:UpdateItem]
+              Resource: !GetAtt GuestJobs.Arn
+              Condition:
+                ForAllValues:StringLike:
+                  dynamodb:LeadingKeys: ['job#*', 'lock#*']
+            - Effect: Allow
+              Action: dynamodb:DeleteItem
+              Resource: !GetAtt GuestJobs.Arn
+              Condition:
+                ForAllValues:StringLike:
+                  dynamodb:LeadingKeys: ['lock#*']
+            - Effect: Allow
+              Action: s3:GetObject
+              Resource: !Sub 'arn:${AWS::Partition}:s3:::${ExistingBucketName}/uploads/*'
+            - Effect: Allow
+              Action: s3:PutObject
+              Resource: !Sub 'arn:${AWS::Partition}:s3:::${ExistingBucketName}/status/*.json'
+
   AllowVideoEvents:
     Type: AWS::Lambda::Permission
     Properties:
       Action: lambda:InvokeFunction
-      FunctionName: !GetAtt TranscriptionWorker.Arn
+      FunctionName: !GetAtt Dispatcher.Arn
       Principal: s3.amazonaws.com
       SourceAccount: !Ref AWS::AccountId
       SourceArn: !Sub 'arn:${AWS::Partition}:s3:::${ExistingBucketName}'
 
 Outputs:
+  WorkflowArn:
+    Value: !Ref TranscriptionWorkflow
   ApiUrl:
     Value: !Sub 'https://${HttpApi}.execute-api.${AWS::Region}.${AWS::URLSuffix}'
   BucketName:

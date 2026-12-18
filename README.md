@@ -17,18 +17,37 @@ flowchart TD
         L1[Lambda: API handler]
         DDB[(DynamoDB guest/job table)]
         S3[(Private Amazon S3 bucket)]
-        L2[Lambda: Faster Whisper transcription worker]
+        D[Lambda: Dispatcher]
+        SF[Step Functions: Standard workflow]
+        P[Lambda: PrepareMedia]
+        W[Lambda: TranscriptionWorker chunk]
+        M[Lambda: MergeTranscript]
+        F[Lambda: Finalize]
         EB[Amazon EventBridge]
         CW[Amazon CloudWatch]
         API --> L1
         L1 -->|Atomic quota + job state| DDB
         L1 -->|Presigned upload/read URLs, status, recipes| S3
-        S3 -->|Object created: uploads/| L2
-        L2 -->|Claim/complete job| DDB
-        L2 -->|Write transcript JSON| S3
-        L2 -->|Completed or failed status| S3
+        S3 -->|Object created: uploads/| D
+        D -->|StartExecution job_id| SF
+        SF --> P
+        SF -->|Inline Map| W
+        SF --> M
+        SF --> F
+        D -->|Claim exact object| DDB
+        P -->|Chunk lease + manifest| DDB
+        P -->|16 kHz mono FLAC chunks| S3
+        W -->|Chunk transcript| S3
+        M -->|Final transcript| S3
+        F -->|Status + lease release| DDB
+        F -->|Status JSON| S3
+        EB -->|Execution failed/aborted/timed out| F
         L1 -.-> CW
-        L2 -.-> CW
+        D -.-> CW
+        P -.-> CW
+        W -.-> CW
+        M -.-> CW
+        F -.-> CW
     end
 
     subgraph AI[Developer 3 - AI and Multimodal Processing]
@@ -49,7 +68,7 @@ flowchart TD
     L3 -.-> CW
 ```
 
-Guest flow: browser generates UUID v4 and sends `POST /upload` with upload metadata. API validates request, reads source IP from API Gateway request context, hashes IP with a Secrets Manager key, reserves quota atomically in DynamoDB (3/IP/day, 3/browser/day, 50/global/day IST, 1 active browser job), writes pending status to S3, and returns a per-job bearer token plus presigned S3 PUT URL. Browser uploads directly to S3 with signed `Content-Type`, `Content-Length`, and `If-None-Match: *`. S3 `ObjectCreated:Put` triggers the container worker. Worker claims the exact authorized object in DynamoDB, validates size/type/duration/audio, runs Faster Whisper (`small`, multilingual, CPU, `int8`, word timestamps), writes `transcripts/{job_id}.json`, and marks job completed/failed. Frontend polls status/recipe with `Authorization: Bearer <job_token>`.
+Guest flow: browser generates UUID v4 and sends `POST /upload` with upload metadata. API validates request, reads source IP from API Gateway request context, hashes IP with a Secrets Manager key, reserves quota atomically in DynamoDB (3/IP/day, 3/browser/day, 50/global/day IST, 1 active browser job), writes pending status to S3, and returns a per-job bearer token plus presigned S3 PUT URL. Browser uploads directly to S3 with signed `Content-Type`, `Content-Length`, and `If-None-Match: *`. S3 `ObjectCreated:Put` triggers Dispatcher. Dispatcher claims the exact object and starts one Standard execution named `job_id`. PrepareMedia streams the video through PyAV, validates media, writes overlapping 16 kHz mono FLAC chunks, then Step Functions fans out bounded Inline Map chunk transcription. MergeTranscript shifts local word times to video time, splits overlap at each midpoint, removes duplicates, and writes one `transcripts/{job_id}.json`. Finalize moves the job to `processing/video_analysis` or releases the lease on failure. Frontend polls status/recipe with `Authorization: Bearer <job_token>`.
 
 No separately configured CloudFront distribution, EC2 instance, database, or custom model training is required. Amplify Hosting uses managed CDN infrastructure; if account restrictions prevent deployment, serve the small demo frontend through API Gateway and Lambda instead.
 
@@ -210,7 +229,7 @@ Access patterns: GetItem by pk (status/auth/request/lock), TransactWriteItems fo
 - Daily quotas: 3/IP, 3/browser, 50/global (IST calendar day).
 - Max upload size: 300 MB (`MaxVideoBytes`, hard-capped at 300000000).
 - Product duration limits: upload 600s, recording 1200s.
-- Current effective worker limit: `MaxVideoSeconds` default 150s (safe for single Lambda Whisper invocation). Requests above effective limit are rejected; raise only after Phase 5.6 parallel transcription is deployed.
+- Current effective processing limit: `MaxVideoSeconds` default 150s. Product ceilings remain 600s upload / 1200s recording; raise `MaxVideoSeconds` only after load-testing the deployed workflow.
 - Upload reservation: 900s. Worker claim lease: 960s. Job record retention: 7 days.
 
 Supported formats: MP4 and WebM (vp8/vp9/av1 + opus/vorbis). Source (`upload` vs `recording`) is client-declared; backend enforces declared source limit and absolute ceilings, not provenance.
@@ -252,11 +271,146 @@ This is illustrative data, not a verified recipe. Measurements may be `stated`, 
 
 ```text
 uploads/{job_id}.mp4
+chunks/{job_id}/{job_id}/{index}.flac          # 1-day lifecycle expiry
+chunk-transcripts/{job_id}/{job_id}/{index}.json  # 1-day lifecycle expiry
 transcripts/{job_id}.json
 analysis/{job_id}.json
 recipes/{job_id}.json
 status/{job_id}.json
 ```
+
+## Phase 5.6 — Parallel Serverless Transcription
+
+### Architecture and workflow
+
+S3 `ObjectCreated:Put` now invokes `Dispatcher`, not the transcription worker. Dispatcher validates the event and object identity, claims the pending job in DynamoDB, stores the derived Standard execution ARN, and starts one execution named `job_id`. Replayed events reuse the same name and input; `ExecutionAlreadyExists` is treated as success.
+
+The Standard state machine is `Prepare -> Chunks (Inline Map) -> Merge -> Finalize`. `RecordFailure -> Failed` handles caught failures. `PrepareMedia` and `TranscriptionWorker` share one container image. `ImageConfig.Command: [handler.prepare]` selects preparation; the image default is `handler.chunk_handler`. Preparation uses PyAV only and never loads Whisper. Chunk workers load the packaged Faster Whisper `small` model (`multilingual`, CPU, `int8`, word timestamps).
+
+Preparation streams one frame at a time to a sparse 16 kHz mono PCM temp file, then writes 120 s FLAC chunks with 5 s overlap (`ChunkSeconds`, `OverlapSeconds`). `MapConcurrency` bounds the Inline Map fan-out. No media bytes or full transcripts enter the Step Functions payload; only small chunk manifests and indexes pass between states. S3 lifecycle rules expire `chunks/` and `chunk-transcripts/` after one day. Uploads, final transcripts, and status JSON are untouched.
+
+`MergeTranscript` shifts local word times to global video time, assigns each overlap word by its midpoint, drops duplicates, validates chunk identity and transcript fields, writes `transcripts/{job_id}.json` once, and stores `final_etag`. Finalization then moves the job to `status=processing`, `stage=video_analysis`. It does not mark the job `completed`; Phase 6 owns recipe completion.
+
+Legacy direct-S3 worker code remains in `backend/transcription/handler.py`, but new uploads always use the workflow. Drain old pending jobs before switching the bucket notification.
+
+### DynamoDB orchestration metadata
+
+The existing `GuestJobs` table and `pk` schema are unchanged. Job items gain `execution_arn`, `workflow_deadline`, `samples`, `chunk_seconds`, `overlap_seconds`, `total_chunks`, `completed_chunks`, `chunk_etags`, `done`, `final_etag`, and `failure_code`. `done` is a DynamoDB set; remaining fields are scalar.
+
+All workflow writes are conditional on `execution_arn`, `status=processing`, `stage=transcription`, live `deadline`/`ttl`, and the claimed object ETag. Preparation renews the browser lock once to `min(now + 3900, ttl)`; the state machine times out at 3600 s. Success keeps the lock until job `ttl` while Phase 6 is pending. Terminal failure deletes only the requester's lock and writes safe status text.
+
+### API and frontend contract
+
+No routes, auth rules, token format, status values, or stage names changed. Frontend polling of `GET /status/{job_id}` stays identical. A successful transcription ends at `processing/video_analysis`; the UI should keep waiting for the recipe rather than treating it as done.
+
+`MaxVideoSeconds` remains the conservative effective processing ceiling (default 150). API request validation still advertises product limits of 600 s upload and 1200 s recording. `guest_seconds()` adds an unverified-source ceiling of 600; `AllowRecordingTests=true` raises that ceiling to 1200 only for isolated tests. Source remains client-declared; live recording provenance cannot be proven by the backend.
+
+### IAM and security checks
+
+Each function has its own least-privilege policy: Dispatcher starts only the workflow and reads `uploads/*`; Prepare reads uploads/chunks and writes chunks/status; chunk workers read chunks and write chunk transcripts; Merge reads chunk transcripts and writes one final transcript; Finalize updates job/lock items and writes status. DynamoDB access uses `dynamodb:LeadingKeys` conditions. The state machine may invoke only the four workflow Lambdas. Six representative policy shapes passed AWS Access Analyzer with no findings. No EC2, ECS, always-running server, or new database was added.
+
+### Verification performed locally
+
+```text
+pytest:        96 passed, 1 skipped
+ruff:          All checks passed
+sam validate:  valid SAM template (--lint, ap-south-1)
+git diff:      no whitespace errors
+sam build:     Build Succeeded with rootless Podman
+ASL:           ValidateStateMachineDefinition OK, no diagnostics
+media proof:   600 s MP4 -> 6 chunks; 1200 s WebM -> 11 chunks; decoded FLAC sample counts asserted
+policies:      6 Access Analyzer checks, findings []
+model:         packaged Faster Whisper small reports is_multilingual=True
+```
+
+No AWS deployment was performed by this work. The running `sam-app` stack still reports `MaxVideoSeconds=300`; manual deploy commands below explicitly set `150`.
+
+### Manual deploy
+
+```bash
+cd /home/blezecon/Code/winter-hacks26-aws
+
+.venv/bin/python -m pytest -q --tb=short
+.venv/bin/ruff check backend --output-format concise
+sam validate -t infrastructure/template.yaml --lint --region ap-south-1
+git diff --check
+PATH="$PWD/.venv/bin:$PATH" DOCKER_HOST=unix:///run/user/1000/podman/podman.sock \
+  sam build -t infrastructure/template.yaml
+
+sam deploy --stack-name sam-app --region ap-south-1 \
+  --capabilities CAPABILITY_IAM \
+  --parameter-overrides MaxVideoSeconds=150 AllowRecordingTests=false \
+  --image-repositories TranscriptionWorker=994655851575.dkr.ecr.ap-south-1.amazonaws.com/samapp7427b055/transcriptionworkera12cc8e9repo \
+  --image-repositories PrepareMedia=994655851575.dkr.ecr.ap-south-1.amazonaws.com/sam-app-transcription
+```
+
+Keep `AllowRecordingTests=false` for the demo. For a 600 s or 1200 s live proof only, use an isolated stack or immediately restore `MaxVideoSeconds=150`; also override `MaxVideoSeconds=1200` and `AllowRecordingTests=true` for the 1200 s recording case.
+
+### Live test commands
+
+```bash
+API=https://wv6ky3jd3m.execute-api.ap-south-1.amazonaws.com
+FILE=/path/to/sample.mp4
+CONTENT_TYPE=video/mp4
+DURATION=150
+SIZE=$(stat -c%s "$FILE")
+BROWSER=$(python -c 'import uuid; print(uuid.uuid4())')
+IDEMPOTENCY=$(python -c 'import uuid; print(uuid.uuid4())')
+
+RESPONSE=$(curl -fsS -X POST "$API/upload" -H 'Content-Type: application/json' \
+  -d "{\"filename\":\"$(basename "$FILE")\",\"content_type\":\"$CONTENT_TYPE\",\
+\"size_bytes\":$SIZE,\"duration_seconds\":$DURATION,\"browser_id\":\"$BROWSER\",\
+\"source\":\"upload\",\"idempotency_key\":\"$IDEMPOTENCY\"}")
+echo "$RESPONSE"
+
+JOB_ID=$(jq -r .job_id <<<"$RESPONSE")
+TOKEN=$(jq -r .job_token <<<"$RESPONSE")
+UPLOAD_URL=$(jq -r .upload_url <<<"$RESPONSE")
+
+curl -fsS -X PUT -H "Content-Type: $CONTENT_TYPE" -H 'If-None-Match: *' \
+  --data-binary @"$FILE" "$UPLOAD_URL"
+
+for _ in $(seq 1 120); do
+  curl -fsS -H "Authorization: Bearer $TOKEN" "$API/status/$JOB_ID"
+  sleep 15
+done
+```
+
+Expected final status: `processing/video_analysis`. A failed job returns `failed` with generic `error` text; `failure_code` in DynamoDB gives the internal cause.
+
+### CloudWatch and Step Functions debugging
+
+```bash
+REGION=ap-south-1
+STACK=sam-app
+LOG_GROUP=$(aws cloudformation describe-stack-resource --stack-name "$STACK" \
+  --logical-resource-id TranscriptionLogs --query StackResourceDetail.PhysicalResourceId \
+  --output text --region "$REGION")
+aws logs tail "$LOG_GROUP" --since 30m --region "$REGION"
+
+SM=$(aws cloudformation describe-stack-resource --stack-name "$STACK" \
+  --logical-resource-id TranscriptionWorkflow --query StackResourceDetail.PhysicalResourceId \
+  --output text --region "$REGION")
+aws stepfunctions list-executions --state-machine-arn "$SM" --region "$REGION" \
+  --query 'executions[0:10]' --output table
+
+EXEC=$(aws stepfunctions list-executions --state-machine-arn "$SM" --region "$REGION" \
+  --query "executions[?name=='$JOB_ID'].executionArn | [0]" --output text)
+aws stepfunctions describe-execution --execution-arn "$EXEC" --region "$REGION"
+aws stepfunctions get-execution-history --execution-arn "$EXEC" --region "$REGION" \
+  --output json > /tmp/opencode/execution-history.json
+```
+
+Execution names equal `job_id`, so one `describe-execution` call maps an upload to every state. Inline Map failures appear as `Transcribe` iteration events in execution history. `RecordFailure` invokes `Finalize` with the caught error name.
+
+### Known limits and skipped checks
+
+- No live AWS deploy or runtime execution was done; local mocks and generated media only.
+- 600 s/1200 s live proofs need a temporary higher `MaxVideoSeconds`; default 150 remains.
+- Recording provenance is unverifiable; `AllowRecordingTests=true` belongs only in isolated tests.
+- 3900 s lease vs 3600 s workflow timeout leaves recovery to the EventBridge failure rule.
+- Old jobs claimed directly by the previous worker and lacking `execution_arn` are not resumed automatically; drain or replay them before rollout.
+- SAM build needs `.venv/bin` on `PATH` so PythonPipBuilder finds pip.
 
 ## Repository Structure
 
@@ -265,8 +419,13 @@ andaaz-se/
 ├── frontend/                  # Developer 1
 ├── backend/                   # Developer 2
 │   ├── api/
+│   │   ├── workflow.py
+│   │   └── ...
+│   ├── tests/
+│   │   └── test_workflow.py
 │   └── transcription/
 │       ├── handler.py
+│       ├── media.py
 │       ├── Dockerfile
 │       └── requirements.txt
 ├── ai/                        # Developer 3
@@ -277,15 +436,20 @@ andaaz-se/
 │   ├── schemas.py
 │   └── requirements.txt
 ├── infrastructure/            # Developer 2
-│   └── template.yaml
+│   ├── template.yaml
+│   └── transcription.asl.json
 └── README.md                  # Shared
 ```
 
 ### Local verification
 
 ```bash
-uv run --python 3.13 python -m pytest -q --tb=short
-sam validate --lint -t infrastructure/template.yaml
+.venv/bin/python -m pytest -q --tb=short
+.venv/bin/ruff check backend --output-format concise
+sam validate -t infrastructure/template.yaml --lint --region ap-south-1
+git diff --check
+PATH="$PWD/.venv/bin:$PATH" DOCKER_HOST=unix:///run/user/1000/podman/podman.sock \
+  sam build -t infrastructure/template.yaml
 ```
 
 The real-model test is separate and never runs in unit tests by default.
@@ -313,4 +477,4 @@ Set `MODEL_DIR` to a directory containing Faster Whisper `small` weights. The co
 
 ## MVP Scope
 
-Use one Strands Agent, three Lambda functions, one private S3 bucket, and asynchronous event-driven processing. The transcription worker runs as a container-image Lambda with packaged Faster Whisper model weights (no external transcription API). Avoid additional databases, custom computer vision training, multi-agent orchestration, and user accounts for the controlled demo. Restrict access to the demo and obtain permission from recorded participants; public production deployment requires additional authentication, privacy, and abuse protections.
+Use one Strands Agent, small single-purpose Lambda functions, one Step Functions Standard workflow, one private S3 bucket, and asynchronous event-driven processing. Transcription workers run as container-image Lambdas with packaged Faster Whisper model weights (no external transcription API). Avoid additional databases, custom computer vision training, multi-agent orchestration, and user accounts for the controlled demo. Restrict access to the demo and obtain permission from recorded participants; public production deployment requires additional authentication, privacy, and abuse protections.
