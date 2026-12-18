@@ -1,0 +1,582 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Transform: AWS::Serverless-2016-10-31
+Description: Andaaz Se private guest uploads, transactional quotas and parallel transcription.
+Metadata:
+  AWSToolsMetrics:
+    AWSAgentToolkit: aws-cloudformation@3
+
+Parameters:
+  IpDailyLimit:
+    Type: Number
+    Default: 3
+    MinValue: 1
+  BrowserDailyLimit:
+    Type: Number
+    Default: 3
+    MinValue: 1
+  GlobalDailyLimit:
+    Type: Number
+    Default: 50
+    MinValue: 1
+  UploadSeconds:
+    Type: Number
+    Default: 900
+    MinValue: 30
+    MaxValue: 3600
+  ClaimSeconds:
+    Type: Number
+    Default: 960
+    MinValue: 930
+    MaxValue: 3600
+  JobDays:
+    Type: Number
+    Default: 7
+    MinValue: 1
+  PlaybackSeconds:
+    Type: Number
+    Default: 300
+    MinValue: 1
+    MaxValue: 600
+  UploadVideoSeconds:
+    Type: Number
+    Default: 600
+    MinValue: 1
+    MaxValue: 600
+  RecordingSeconds:
+    Type: Number
+    Default: 1200
+    MinValue: 1
+    MaxValue: 1200
+  MaxVideoBytes:
+    Type: Number
+    Default: 300000000
+    MinValue: 1
+    MaxValue: 300000000
+  MaxVideoSeconds:
+    Type: Number
+    Default: 150
+    MinValue: 1
+    MaxValue: 1200
+  AllowRecordingTests:
+    Type: String
+    Default: 'false'
+    AllowedValues: ['true', 'false']
+    Description: Only for isolated tests. Allows unverified guests to request the recording ceiling.
+  ChunkSeconds:
+    Type: Number
+    Default: 120
+    AllowedValues: [60, 90, 120, 150]
+  OverlapSeconds:
+    Type: Number
+    Default: 5
+    AllowedValues: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+  MapConcurrency:
+    Type: Number
+    Default: 5
+    AllowedValues: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+  LanguageCode:
+    Type: String
+    Default: hi
+  ModelSize:
+    Type: String
+    Default: small
+    AllowedValues: [tiny, base, small, medium]
+  TranscriptionImageRepo:
+    Type: String
+    Default: sam-app-transcription
+    AllowedPattern: '[a-z0-9][a-z0-9._/-]{1,254}'
+  # Independent reference breaks the bucket -> Lambda -> role -> bucket cycle.
+  ExistingBucketName:
+    Type: String
+    Default: sam-app-videobucket-ypkdhx2qiejc
+    AllowedPattern: '[a-z0-9.-]{3,63}'
+  AllowedOrigin:
+    Type: String
+    Default: http://localhost:5173
+    Description: Frontend origin for browser uploads, without a trailing slash.
+    AllowedPattern: 'https?://[a-zA-Z0-9.-]+(:[0-9]+)?'
+
+Globals:
+  Function:
+    Environment:
+      Variables:
+        JOB_TABLE: !Ref GuestJobs
+        MAX_VIDEO_BYTES: !Ref MaxVideoBytes
+        MAX_VIDEO_SECONDS: !Ref MaxVideoSeconds
+        UPLOAD_VIDEO_SECONDS: !Ref UploadVideoSeconds
+        RECORDING_SECONDS: !Ref RecordingSeconds
+        ALLOW_RECORDING_TESTS: !Ref AllowRecordingTests
+
+Resources:
+  GuestKey:
+    Type: AWS::SecretsManager::Secret
+    Metadata:
+      com.aws.cloudformation.Context: {why: Key IP hashes and recover job tokens, must: [Expose only to API]}
+    Properties:
+      GenerateSecretString:
+        PasswordLength: 64
+        ExcludePunctuation: true
+  GuestJobs:
+    Type: AWS::DynamoDB::Table
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Metadata:
+      com.aws.cloudformation.Context: {why: Serialize guest reservations and worker claims, must: [Evaluate deadlines before TTL cleanup]}
+    Properties:
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions: [{AttributeName: pk, AttributeType: S}]
+      KeySchema: [{AttributeName: pk, KeyType: HASH}]
+      SSESpecification: {SSEEnabled: true}
+      TimeToLiveSpecification: {AttributeName: ttl, Enabled: true}
+  VideoBucket:
+    Type: AWS::S3::Bucket
+    DependsOn: AllowVideoEvents
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Metadata:
+      com.aws.cloudformation.Context: {why: Store cooking videos, must: [Keep uploads private and unversioned]}
+    Properties:
+      NotificationConfiguration:
+        LambdaConfigurations:
+          - Event: 's3:ObjectCreated:Put'
+            Function: !GetAtt Dispatcher.Arn
+            Filter:
+              S3Key:
+                Rules:
+                  - Name: prefix
+                    Value: uploads/
+      LifecycleConfiguration:
+        Rules:
+          - {Id: AudioChunks, Prefix: chunks/, Status: Enabled, ExpirationInDays: 1}
+          - {Id: ChunkTranscripts, Prefix: chunk-transcripts/, Status: Enabled, ExpirationInDays: 1}
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault:
+              SSEAlgorithm: AES256
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      # New buckets stay unversioned when VersioningConfiguration is omitted.
+      CorsConfiguration:
+        CorsRules:
+          - AllowedOrigins: [!Ref AllowedOrigin]
+            AllowedMethods: [PUT, GET]
+            AllowedHeaders: [Content-Type, If-None-Match, Range, 'x-amz-*']
+
+  VideoBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    Metadata:
+      com.aws.cloudformation.Context: {why: Protect video transfers, must: [Require HTTPS]}
+    Properties:
+      Bucket: !Ref VideoBucket
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Deny
+            Principal: '*'
+            Action: s3:PutObject
+            Resource: !Sub '${VideoBucket.Arn}/uploads/*'
+            Condition:
+              'Null':
+                s3:if-none-match: 'true'
+          - Effect: Deny
+            Principal: '*'
+            Action: 's3:*'
+            Resource:
+              - !GetAtt VideoBucket.Arn
+              - !Sub '${VideoBucket.Arn}/*'
+            Condition:
+              Bool:
+                aws:SecureTransport: 'false'
+
+  HttpApi:
+    Type: AWS::Serverless::HttpApi
+    Metadata:
+      com.aws.cloudformation.Context: {why: Route health checks and job requests, must: [Restrict browser access to AllowedOrigin]}
+    Properties:
+      StageName: $default
+      RouteSettings:
+        POST /upload:
+          ThrottlingBurstLimit: 3
+          ThrottlingRateLimit: 1
+      CorsConfiguration:
+        AllowOrigins: [!Ref AllowedOrigin]
+        AllowMethods: [GET, POST]
+        AllowHeaders: [Content-Type, Authorization]
+
+  ApiLogs:
+    Type: AWS::Logs::LogGroup
+    Metadata:
+      com.aws.cloudformation.Context: {why: Diagnose Lambda failures, must: [Expire logs after seven days]}
+    Properties:
+      RetentionInDays: 7
+
+  ApiRole:
+    Type: AWS::IAM::Role
+    Metadata:
+      com.aws.cloudformation.Context: {why: Limit Lambda access, must: [Write only logs and upload job records and objects]}
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: ReserveGuestUpload
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: [dynamodb:GetItem, dynamodb:UpdateItem, dynamodb:PutItem]
+                Resource: !GetAtt GuestJobs.Arn
+        - PolicyName: WriteApiLogs
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: [logs:CreateLogStream, logs:PutLogEvents]
+                Resource: !GetAtt ApiLogs.Arn
+        - PolicyName: CreateUpload
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: s3:PutObject
+                Resource:
+                  - !Sub '${VideoBucket.Arn}/uploads/*.mp4'
+                  - !Sub '${VideoBucket.Arn}/uploads/*.webm'
+                  - !Sub '${VideoBucket.Arn}/status/*.json'
+        - PolicyName: ReadJobs
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: s3:GetObject
+                Resource:
+                  - !Sub '${VideoBucket.Arn}/recipes/*.json'
+                  - !Sub '${VideoBucket.Arn}/uploads/*.mp4'
+                  - !Sub '${VideoBucket.Arn}/uploads/*.webm'
+              - Effect: Allow
+                Action: s3:ListBucket
+                Resource: !GetAtt VideoBucket.Arn
+                Condition:
+                  StringLike:
+                    s3:prefix: ['recipes/*.json']
+
+  ApiFunction:
+    Type: AWS::Serverless::Function
+    Metadata:
+      com.aws.cloudformation.Context: {why: Report health and manage jobs, must: [Keep video transfers direct to S3]}
+    Properties:
+      CodeUri: ../backend/api/
+      Runtime: python3.13
+      Timeout: 15
+      Handler: handler.handler
+      Role: !GetAtt ApiRole.Arn
+      Environment:
+        Variables:
+          VIDEO_BUCKET: !Ref VideoBucket
+          GUEST_KEY: !Sub '{{resolve:secretsmanager:${GuestKey}:SecretString}}'
+          IP_DAILY_LIMIT: !Ref IpDailyLimit
+          BROWSER_DAILY_LIMIT: !Ref BrowserDailyLimit
+          GLOBAL_DAILY_LIMIT: !Ref GlobalDailyLimit
+          UPLOAD_SECONDS: !Ref UploadSeconds
+          JOB_DAYS: !Ref JobDays
+          PLAYBACK_SECONDS: !Ref PlaybackSeconds
+      LoggingConfig:
+        LogGroup: !Ref ApiLogs
+      Events:
+        Health:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref HttpApi
+            Path: /health
+            Method: GET
+        Upload:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref HttpApi
+            Path: /upload
+            Method: POST
+        Status:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref HttpApi
+            Path: /status/{job_id}
+            Method: GET
+        Recipe:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref HttpApi
+            Path: /recipe/{job_id}
+            Method: GET
+
+  TranscriptionLogs:
+    Type: AWS::Logs::LogGroup
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      RetentionInDays: 7
+
+  TranscriptionRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: TranscribeVideo
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: [dynamodb:GetItem, dynamodb:UpdateItem]
+                Resource: !GetAtt GuestJobs.Arn
+                Condition:
+                  ForAllValues:StringLike:
+                    dynamodb:LeadingKeys: ['job#*']
+              - Effect: Allow
+                Action: [logs:CreateLogStream, logs:PutLogEvents]
+                Resource: !GetAtt TranscriptionLogs.Arn
+              - Effect: Allow
+                Action: s3:GetObject
+                Resource:
+                  - !Sub 'arn:${AWS::Partition}:s3:::${ExistingBucketName}/chunks/*.flac'
+                  - !Sub 'arn:${AWS::Partition}:s3:::${ExistingBucketName}/chunk-transcripts/*.json'
+              - Effect: Allow
+                Action: s3:PutObject
+                Resource: !Sub 'arn:${AWS::Partition}:s3:::${ExistingBucketName}/chunk-transcripts/*.json'
+
+  # New logical ID required: Lambda ZIP -> Image package type cannot update in place.
+  TranscriptionWorker:
+    Type: AWS::Serverless::Function
+    Properties:
+      PackageType: Image
+      ImageUri: !Sub '${AWS::AccountId}.dkr.ecr.${AWS::Region}.amazonaws.com/${TranscriptionImageRepo}:latest'
+      Architectures: [x86_64]
+      MemorySize: 3008
+      Timeout: 900
+      EphemeralStorage:
+        Size: 1024
+      Role: !GetAtt TranscriptionRole.Arn
+      LoggingConfig:
+        LogGroup: !Ref TranscriptionLogs
+        LogFormat: JSON
+      Environment:
+        Variables:
+          VIDEO_BUCKET: !Ref ExistingBucketName
+          ACCOUNT_ID: !Ref AWS::AccountId
+          LANGUAGE_CODE: !Ref LanguageCode
+          MODEL_SIZE: !Ref ModelSize
+          MODEL_DIR: /opt/model
+          COMPUTE_TYPE: int8
+          CPU_THREADS: '2'
+          BEAM_SIZE: '5'
+    Metadata:
+      DockerContext: ../backend
+      Dockerfile: transcription/Dockerfile
+      DockerTag: transcription-latest
+      BuildArgs:
+        MODEL_SIZE: !Ref ModelSize
+
+  PrepareMedia:
+    Type: AWS::Serverless::Function
+    Metadata:
+      DockerContext: ../backend
+      Dockerfile: transcription/Dockerfile
+      DockerTag: preparation
+      BuildArgs:
+        MODEL_SIZE: !Ref ModelSize
+      com.aws.cloudformation.Context: {why: Stream media through PyAV, must: [Never load Whisper in preparation]}
+    Properties:
+      PackageType: Image
+      ImageConfig:
+        Command: [handler.prepare]
+      Architectures: [x86_64]
+      MemorySize: 3008
+      Timeout: 900
+      EphemeralStorage: {Size: 1024}
+      LoggingConfig: {LogGroup: !Ref TranscriptionLogs, LogFormat: JSON}
+      Environment:
+        Variables:
+          VIDEO_BUCKET: !Ref ExistingBucketName
+          CHUNK_SECONDS: !Ref ChunkSeconds
+          OVERLAP_SECONDS: !Ref OverlapSeconds
+          MAP_CONCURRENCY: !Ref MapConcurrency
+      Policies:
+        - Statement:
+            - Effect: Allow
+              Action: [dynamodb:GetItem, dynamodb:UpdateItem]
+              Resource: !GetAtt GuestJobs.Arn
+              Condition:
+                ForAllValues:StringLike:
+                  dynamodb:LeadingKeys: ['job#*', 'lock#*']
+            - Effect: Allow
+              Action: s3:GetObject
+              Resource:
+                - !Sub 'arn:${AWS::Partition}:s3:::${ExistingBucketName}/uploads/*'
+                - !Sub 'arn:${AWS::Partition}:s3:::${ExistingBucketName}/chunks/*.flac'
+            - Effect: Allow
+              Action: s3:PutObject
+              Resource:
+                - !Sub 'arn:${AWS::Partition}:s3:::${ExistingBucketName}/chunks/*.flac'
+                - !Sub 'arn:${AWS::Partition}:s3:::${ExistingBucketName}/status/*.json'
+
+  MergeTranscript:
+    Type: AWS::Serverless::Function
+    Metadata:
+      com.aws.cloudformation.Context: {why: Assemble word timestamps, must: [Create the transcript once]}
+    Properties:
+      CodeUri: ../backend/api/
+      Runtime: python3.13
+      Handler: workflow.merge
+      Timeout: 120
+      MemorySize: 512
+      LoggingConfig: {LogGroup: !Ref TranscriptionLogs, LogFormat: JSON}
+      Environment:
+        Variables:
+          VIDEO_BUCKET: !Ref ExistingBucketName
+          ACCOUNT_ID: !Ref AWS::AccountId
+      Policies:
+        - Statement:
+            - Effect: Allow
+              Action: [dynamodb:GetItem, dynamodb:UpdateItem]
+              Resource: !GetAtt GuestJobs.Arn
+              Condition:
+                ForAllValues:StringLike:
+                  dynamodb:LeadingKeys: ['job#*']
+            - Effect: Allow
+              Action: s3:GetObject
+              Resource:
+                - !Sub 'arn:${AWS::Partition}:s3:::${ExistingBucketName}/chunk-transcripts/*.json'
+                - !Sub 'arn:${AWS::Partition}:s3:::${ExistingBucketName}/transcripts/*.json'
+            - Effect: Allow
+              Action: s3:PutObject
+              Resource: !Sub 'arn:${AWS::Partition}:s3:::${ExistingBucketName}/transcripts/*.json'
+
+  Finalize:
+    Type: AWS::Serverless::Function
+    Metadata:
+      com.aws.cloudformation.Context: {why: Finalize or fail the current workflow, must: [Keep successful browser locks]}
+    Properties:
+      CodeUri: ../backend/api/
+      Runtime: python3.13
+      Handler: workflow.finalize
+      Timeout: 30
+      LoggingConfig: {LogGroup: !Ref TranscriptionLogs, LogFormat: JSON}
+      Environment:
+        Variables:
+          VIDEO_BUCKET: !Ref ExistingBucketName
+      Policies:
+        - Statement:
+            - Effect: Allow
+              Action: [dynamodb:GetItem, dynamodb:UpdateItem]
+              Resource: !GetAtt GuestJobs.Arn
+              Condition:
+                ForAllValues:StringLike:
+                  dynamodb:LeadingKeys: ['job#*', 'lock#*']
+            - Effect: Allow
+              Action: dynamodb:DeleteItem
+              Resource: !GetAtt GuestJobs.Arn
+              Condition:
+                ForAllValues:StringLike:
+                  dynamodb:LeadingKeys: ['lock#*']
+            - Effect: Allow
+              Action: s3:PutObject
+              Resource: !Sub 'arn:${AWS::Partition}:s3:::${ExistingBucketName}/status/*.json'
+      Events:
+        WorkflowStopped:
+          Type: EventBridgeRule
+          Properties:
+            Pattern:
+              source: [aws.states]
+              detail-type: [Step Functions Execution Status Change]
+              detail:
+                stateMachineArn: [!Ref TranscriptionWorkflow]
+                status: [TIMED_OUT, ABORTED, FAILED]
+
+  TranscriptionWorkflow:
+    Type: AWS::Serverless::StateMachine
+    Metadata:
+      com.aws.cloudformation.Context: {why: Fan out bounded audio chunks, must: [Keep media and text out of state]}
+    Properties:
+      Type: STANDARD
+      DefinitionUri: transcription.asl.json
+      DefinitionSubstitutions:
+        PrepareArn: !GetAtt PrepareMedia.Arn
+        WorkerArn: !GetAtt TranscriptionWorker.Arn
+        MergeArn: !GetAtt MergeTranscript.Arn
+        FinalizeArn: !GetAtt Finalize.Arn
+      Policies:
+        - Statement:
+            - Effect: Allow
+              Action: lambda:InvokeFunction
+              Resource:
+                - !GetAtt PrepareMedia.Arn
+                - !GetAtt TranscriptionWorker.Arn
+                - !GetAtt MergeTranscript.Arn
+                - !GetAtt Finalize.Arn
+
+  Dispatcher:
+    Type: AWS::Serverless::Function
+    Metadata:
+      com.aws.cloudformation.Context: {why: Claim authorized uploads, must: [Use one Standard execution per job]}
+    Properties:
+      CodeUri: ../backend/api/
+      Runtime: python3.13
+      Handler: workflow.dispatch
+      Timeout: 30
+      LoggingConfig: {LogGroup: !Ref TranscriptionLogs, LogFormat: JSON}
+      Environment:
+        Variables:
+          VIDEO_BUCKET: !Ref ExistingBucketName
+          STATE_MACHINE_ARN: !Ref TranscriptionWorkflow
+          CLAIM_SECONDS: !Ref ClaimSeconds
+      Policies:
+        - Statement:
+            - Effect: Allow
+              Action: states:StartExecution
+              Resource: !Ref TranscriptionWorkflow
+            - Effect: Allow
+              Action: [dynamodb:GetItem, dynamodb:UpdateItem]
+              Resource: !GetAtt GuestJobs.Arn
+              Condition:
+                ForAllValues:StringLike:
+                  dynamodb:LeadingKeys: ['job#*', 'lock#*']
+            - Effect: Allow
+              Action: dynamodb:DeleteItem
+              Resource: !GetAtt GuestJobs.Arn
+              Condition:
+                ForAllValues:StringLike:
+                  dynamodb:LeadingKeys: ['lock#*']
+            - Effect: Allow
+              Action: s3:GetObject
+              Resource: !Sub 'arn:${AWS::Partition}:s3:::${ExistingBucketName}/uploads/*'
+            - Effect: Allow
+              Action: s3:PutObject
+              Resource: !Sub 'arn:${AWS::Partition}:s3:::${ExistingBucketName}/status/*.json'
+
+  AllowVideoEvents:
+    Type: AWS::Lambda::Permission
+    Properties:
+      Action: lambda:InvokeFunction
+      FunctionName: !GetAtt Dispatcher.Arn
+      Principal: s3.amazonaws.com
+      SourceAccount: !Ref AWS::AccountId
+      SourceArn: !Sub 'arn:${AWS::Partition}:s3:::${ExistingBucketName}'
+
+Outputs:
+  WorkflowArn:
+    Value: !Ref TranscriptionWorkflow
+  ApiUrl:
+    Value: !Sub 'https://${HttpApi}.execute-api.${AWS::Region}.${AWS::URLSuffix}'
+  BucketName:
+    Value: !Ref VideoBucket
