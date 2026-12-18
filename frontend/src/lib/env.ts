@@ -6,7 +6,7 @@ const envSchema = z.object({
     .enum(['true', 'false'])
     .default('false')
     .transform((value) => value === 'true'),
-  VITE_MAX_UPLOAD_MB: z.coerce.number().int().positive().default(100),
+  VITE_MAX_UPLOAD_MB: z.coerce.number().int().positive().default(200),
 })
 
 const parsed = envSchema.safeParse(import.meta.env)

@@ -1,140 +1,97 @@
 // @vitest-environment node
-import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest'
+import { afterAll, afterEach, beforeAll, expect, it } from 'vitest'
 import { http, HttpResponse } from 'msw'
-import { env } from '../env'
 import { server } from '../../mocks/server'
+import { env } from '../env'
 import {
-  createJob,
   getJobStatus,
   getRecipe,
   presignUpload,
   uploadToSignedUrl,
 } from './client'
 
+const mock = env.VITE_USE_MOCK_API
 beforeAll(() => {
-  // Node test uses absolute URL so axios can parse it; MSW intercepts.
   env.VITE_USE_MOCK_API = true
-  env.VITE_API_BASE_URL = 'http://localhost'
   server.listen()
 })
 afterEach(() => server.resetHandlers())
-afterAll(() => server.close())
+afterAll(() => {
+  server.close()
+  env.VITE_USE_MOCK_API = mock
+})
+const request = {
+  filename: 'video.mp4',
+  content_type: 'video/mp4',
+  size_bytes: 4,
+  duration_seconds: 12,
+  browser_id: crypto.randomUUID(),
+  source: 'upload',
+  idempotency_key: crypto.randomUUID(),
+} as const
 
-describe('API client (MSW)', () => {
-  it('runs presign -> upload -> create job -> poll -> recipe', async () => {
-    let seenGuestId: string | null = null
-    server.use(
-      http.post('*/api/uploads/presign', async ({ request }) => {
-        seenGuestId = request.headers.get('x-guest-id')
-        return HttpResponse.json({
-          jobId: 'mock-job-test',
-          uploadUrl: 'http://localhost/mock-upload/mock-job-test',
-          objectKey: 'uploads/mock-job-test-dinner.mp4',
-          expiresAt: new Date(Date.now() + 15 * 60_000).toISOString(),
-          remainingUploads: 2,
-        })
-      }),
-      http.put(
-        '*/mock-upload/:jobId',
-        async () => new HttpResponse(null, { status: 200 }),
-      ),
-      http.post(
-        '*/api/jobs',
-        async () => new HttpResponse(null, { status: 202 }),
-      ),
-      http.get('*/api/jobs/:jobId', () =>
-        HttpResponse.json({
-          jobId: 'mock-job-test',
-          status: 'completed',
-          stage: 'recipe_generation',
-          progressPercent: 100,
-          message: 'Mock recipe ready.',
-          updatedAt: new Date().toISOString(),
-          remainingUploads: 2,
-        }),
-      ),
-      http.get('*/api/jobs/:jobId/recipe', () =>
-        HttpResponse.json({
-          jobId: 'mock-job-test',
-          title: 'Sample recipe (mock)',
-          summary: 'Mock data for local development. No video was analyzed.',
-          ingredients: [
-            {
-              name: 'Ghee',
-              quantity: '1',
-              unit: 'teaspoon',
-              measurementStatus: 'estimated',
-              originalText: 'thoda sa ghee',
-            },
-          ],
-          steps: [
-            {
-              stepNumber: 1,
-              instruction: 'Add the ghee to a warm pan.',
-              timestampSeconds: 12,
-              visualCue: 'A small spoon adds fat to the pan.',
-            },
-          ],
-          playbackUrl: null,
-          warnings: [
-            'Mock mode is enabled. This recipe was not generated from video.',
-          ],
-        }),
-      ),
-    )
-    const presign = await presignUpload({
-      filename: 'dinner.mp4',
-      contentType: 'video/mp4',
-      sizeBytes: 1234,
-    })
-
-    expect(presign.jobId).toContain('mock-job-')
-    expect(presign.remainingUploads).toBe(2)
-    expect(seenGuestId).toBeTruthy()
-
-    await uploadToSignedUrl(
-      presign.uploadUrl,
-      new Blob(['video']),
-      'video/mp4',
-      presign.requiredHeaders,
-    )
-
-    await createJob({
-      jobId: presign.jobId,
-      objectKey: presign.objectKey,
-      originalFilename: 'dinner.mp4',
-      contentType: 'video/mp4',
-    })
-
-    const status = await getJobStatus(presign.jobId)
-    expect(status.status).toBe('completed')
-    expect(status.remainingUploads).toBe(2)
-
-    const recipe = await getRecipe(presign.jobId)
-    expect(recipe.jobId).toBe(presign.jobId)
-    expect(recipe.ingredients.length).toBeGreaterThan(0)
+it('reserves once, uploads without credentials, and retrieves status and recipe with the job token', async () => {
+  const upload = await presignUpload(request)
+  const { jobId, jobAccessToken } = upload
+  expect(upload.remainingUploads).toBe(2)
+  expect((await presignUpload(request)).jobId).toBe(jobId)
+  await expect(getJobStatus(jobId)).rejects.toMatchObject({ status: 401 })
+  await expect(getRecipe(jobId, jobAccessToken)).rejects.toMatchObject({
+    status: 409,
   })
-
-  it('maps 429 to ApiError with remaining quota', async () => {
+  await uploadToSignedUrl(
+    upload.uploadUrl,
+    new Blob(['test']),
+    upload.contentType,
+    () => {},
+  )
+  for (const stage of [
+    'transcription',
+    'video_analysis',
+    'recipe_generation',
+  ]) {
+    expect((await getJobStatus(jobId, jobAccessToken)).stage).toBe(stage)
+  }
+  expect((await getJobStatus(jobId, jobAccessToken)).status).toBe('completed')
+  expect(
+    (await getRecipe(jobId, jobAccessToken)).steps[0]?.timestampSeconds,
+  ).toBe(12)
+})
+it.each(['active_job', 'daily'])(
+  'distinguishes %s restrictions',
+  async (restriction) => {
     server.use(
-      http.post('*/api/uploads/presign', () =>
-        HttpResponse.json(
-          { message: 'Daily upload limit reached.', remainingUploads: 0 },
-          { status: 429, headers: { 'x-daily-uploads-remaining': '0' } },
-        ),
+      http.post('https://mock.invalid/upload', () =>
+        HttpResponse.json({ restriction }, { status: 429 }),
       ),
     )
-
-    await expect(
-      presignUpload({
-        filename: 'dinner.mp4',
-        contentType: 'video/mp4',
-        sizeBytes: 1,
-      }),
-    ).rejects.toMatchObject({
-      name: 'ApiError',
+    await expect(presignUpload(request)).rejects.toMatchObject({
       status: 429,
-      remainingUploads: 0,
+      remainingUploads: restriction === 'active_job' ? undefined : 0,
     })
+  },
+)
+it('rejects legacy job IDs used as access tokens before sending a request', async () => {
+  await expect(
+    getRecipe(request.browser_id, request.browser_id),
+  ).rejects.toMatchObject({ status: 401 })
+})
+it('does not expose signed upload URLs on failure', async () => {
+  server.use(
+    http.put(
+      'https://mock.invalid/failed',
+      () => new HttpResponse(null, { status: 403 }),
+    ),
+  )
+  await expect(
+    uploadToSignedUrl(
+      'https://mock.invalid/failed?signature=private',
+      new Blob(['test']),
+      'video/mp4',
+      () => {},
+    ),
+  ).rejects.toMatchObject({
+    status: 403,
+    message: expect.not.stringContaining('private'),
   })
 })

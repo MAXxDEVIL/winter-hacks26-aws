@@ -23,6 +23,7 @@ function statusLabel(status: HistoryRecord['status']): string {
   if (status === 'uploading') return 'Uploading'
   if (status === 'processing') return 'Processing'
   if (status === 'completed') return 'Completed'
+  if (status === 'expired') return 'Expired'
   return 'Failed'
 }
 
@@ -46,11 +47,15 @@ export default function HomePage() {
   const historyQuery = useQuery({
     queryKey: ['history'],
     queryFn: listHistory,
+    staleTime: 0,
   })
   const items = historyQuery.data ?? []
 
   async function remove(jobId: string) {
     await deleteHistory(jobId)
+    for (const key of ['history', 'job', 'recipe']) {
+      queryClient.removeQueries({ queryKey: [key, jobId] })
+    }
     await queryClient.invalidateQueries({ queryKey: ['history'] })
   }
 

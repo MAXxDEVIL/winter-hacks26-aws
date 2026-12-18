@@ -1,109 +1,75 @@
 import axios from 'axios'
 import { assertApiBaseUrl, env } from '../env'
-import { getGuestId } from '../storage/guestId'
 import {
-  createJobRequestSchema,
   jobStatusResponseSchema,
+  jobTokenSchema,
   presignUploadRequestSchema,
   presignUploadResponseSchema,
   recipeResponseSchema,
 } from './schemas'
-import type {
-  CreateJobRequest,
-  JobStatusResponse,
-  PresignUploadRequest,
-  PresignUploadResponse,
-  RecipeResponse,
-} from './types'
+import type { PresignUploadRequest } from './types'
 
-const api = axios.create({
-  baseURL: env.VITE_API_BASE_URL || undefined,
-  headers: { Accept: 'application/json' },
-})
-
-function requireApi() {
-  if (env.VITE_USE_MOCK_API) {
-    api.defaults.baseURL = env.VITE_API_BASE_URL || 'http://localhost'
-    return
-  }
-  api.defaults.baseURL = assertApiBaseUrl()
+export function isMockApiEnabled() {
+  return env.VITE_USE_MOCK_API
 }
 
-function guestHeaders() {
-  return { 'X-Guest-Id': getGuestId() }
-}
-
-function readRemaining(
-  headers: Record<string, unknown> | undefined,
-  body: { remainingUploads?: number; dailyRemaining?: number } | undefined,
-): number | undefined {
-  const fromBody = body?.remainingUploads ?? body?.dailyRemaining
-  if (typeof fromBody === 'number') return fromBody
-  const raw =
-    headers?.['x-daily-uploads-remaining'] ?? headers?.['x-remaining-uploads']
-  const n =
-    typeof raw === 'string' ? Number(raw) : typeof raw === 'number' ? raw : NaN
-  return Number.isFinite(n) ? n : undefined
+function baseURL() {
+  return isMockApiEnabled() ? 'https://mock.invalid' : assertApiBaseUrl()
 }
 
 export class ApiError extends Error {
-  status?: number
-  remainingUploads?: number
-  constructor(
-    message: string,
-    opts?: { status?: number; remainingUploads?: number; cause?: unknown },
-  ) {
+  readonly status?: number
+  readonly remainingUploads?: number
+  constructor(message: string, status?: number, remainingUploads?: number) {
     super(message)
     this.name = 'ApiError'
-    this.status = opts?.status
-    this.remainingUploads = opts?.remainingUploads
-    if (opts?.cause) this.cause = opts.cause
+    this.status = status
+    this.remainingUploads = remainingUploads
   }
 }
 
-function toApiError(error: unknown): unknown {
+function apiError(error: unknown) {
   if (!axios.isAxiosError(error)) return error
   const status = error.response?.status
-  const data = error.response?.data as
-    | { message?: string; remainingUploads?: number; dailyRemaining?: number }
-    | undefined
-  const remaining = readRemaining(
-    error.response?.headers as Record<string, unknown> | undefined,
-    data,
-  )
+  const data = error.response?.data
   if (status === 429) {
+    if (data?.restriction === 'active_job')
+      return new ApiError(
+        'Another video is still processing. Wait for it to finish.',
+        status,
+      )
     return new ApiError(
-      data?.message || 'Daily upload limit reached. Try again later.',
-      { status, remainingUploads: remaining, cause: error },
+      'Daily upload limit reached. Try again tomorrow.',
+      status,
+      0,
     )
   }
-  if (status) {
-    return new ApiError(data?.message || error.message, {
+  if (status === 401)
+    return new ApiError('Job access token missing or invalid.', status)
+  if (status === 404) return new ApiError('Job unavailable or expired.', status)
+  if (status === 400 || status === 409)
+    return new ApiError(
+      typeof data?.error === 'string' ? data.error : 'Request rejected.',
       status,
-      remainingUploads: remaining,
-      cause: error,
-    })
-  }
-  return error
+    )
+  return new ApiError(
+    status
+      ? 'Service unavailable. Try again later.'
+      : 'Connection failed. Check your network and retry.',
+    status,
+  )
 }
 
-export async function presignUpload(
-  request: PresignUploadRequest,
-): Promise<PresignUploadResponse & { remainingUploads?: number }> {
-  requireApi()
+export async function presignUpload(request: PresignUploadRequest) {
   const body = presignUploadRequestSchema.parse(request)
   try {
-    const { data, headers } = await api.post('/api/uploads/presign', body, {
-      headers: guestHeaders(),
-    })
-    const parsed = presignUploadResponseSchema.parse(data)
-    const remainingUploads = readRemaining(
-      headers as Record<string, unknown>,
-      parsed,
-    )
-    return { ...parsed, remainingUploads }
+    const { data } = await axios.post('/upload', body, { baseURL: baseURL() })
+    const result = presignUploadResponseSchema.parse(data)
+    if (result.contentType !== body.content_type)
+      throw new ApiError('Upload format mismatch.')
+    return result
   } catch (error) {
-    throw toApiError(error)
+    throw apiError(error)
   }
 }
 
@@ -111,67 +77,56 @@ export async function uploadToSignedUrl(
   uploadUrl: string,
   file: Blob,
   contentType: string,
-  requiredHeaders?: Record<string, string>,
-  onProgress?: (percent: number) => void,
-): Promise<void> {
+  onProgress: (percent: number) => void,
+) {
   try {
     await axios.put(uploadUrl, file, {
-      headers: { 'Content-Type': contentType, ...requiredHeaders },
+      headers: { 'Content-Type': contentType, 'If-None-Match': '*' },
       onUploadProgress: (event) => {
-        if (!onProgress || !event.total) return
-        onProgress(Math.round((event.loaded / event.total) * 100))
+        if (event.total)
+          onProgress(Math.round((event.loaded / event.total) * 100))
       },
     })
   } catch (error) {
-    throw toApiError(error)
-  }
-}
-
-export async function createJob(request: CreateJobRequest): Promise<void> {
-  requireApi()
-  const body = createJobRequestSchema.parse(request)
-  try {
-    await api.post('/api/jobs', body, { headers: guestHeaders() })
-  } catch (error) {
-    throw toApiError(error)
-  }
-}
-
-export async function getJobStatus(jobId: string): Promise<JobStatusResponse> {
-  requireApi()
-  try {
-    const { data, headers } = await api.get(
-      `/api/jobs/${encodeURIComponent(jobId)}`,
-      {
-        headers: guestHeaders(),
-      },
+    const status = axios.isAxiosError(error)
+      ? error.response?.status
+      : undefined
+    throw new ApiError(
+      status === 412
+        ? 'This video was already uploaded. Check your job history.'
+        : 'Video upload failed. Check your connection and retry.',
+      status,
     )
-    const parsed = jobStatusResponseSchema.parse(data)
-    const remainingUploads = readRemaining(
-      headers as Record<string, unknown>,
-      parsed,
-    )
-    return { ...parsed, remainingUploads }
-  } catch (error) {
-    throw toApiError(error)
   }
 }
 
-export async function getRecipe(jobId: string): Promise<RecipeResponse> {
-  requireApi()
+async function getJob(
+  path: 'status' | 'recipe',
+  jobId: string,
+  token?: string,
+): Promise<unknown> {
+  if (!jobTokenSchema.safeParse(token).success)
+    throw new ApiError(
+      'This browser has no valid access token for this job.',
+      401,
+    )
   try {
-    const { data } = await api.get(
-      `/api/jobs/${encodeURIComponent(jobId)}/recipe`,
-      {
-        headers: guestHeaders(),
-      },
-    )
-    return recipeResponseSchema.parse(data)
+    const { data } = await axios.get(`/${path}/${encodeURIComponent(jobId)}`, {
+      baseURL: baseURL(),
+      headers: { Authorization: `Bearer ${token}` },
+    })
+    if (data?.job_id !== jobId)
+      throw new ApiError('Unexpected job ID in server response.')
+    return data
   } catch (error) {
-    throw toApiError(error)
+    throw apiError(error)
   }
 }
 
-export function isMockApiEnabled() {
-  return env.VITE_USE_MOCK_API
+export async function getJobStatus(jobId: string, token?: string) {
+  return jobStatusResponseSchema.parse(await getJob('status', jobId, token))
+}
+
+export async function getRecipe(jobId: string, token?: string) {
+  return recipeResponseSchema.parse(await getJob('recipe', jobId, token))
 }

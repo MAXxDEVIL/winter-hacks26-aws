@@ -1,8 +1,10 @@
-export type LocalJobStatus = 'uploading' | 'processing' | 'completed' | 'failed'
+export type LocalJobStatus =
+  'uploading' | 'processing' | 'completed' | 'failed' | 'expired'
 
 export type HistoryRecord = {
   jobId: string
   jobAccessToken?: string
+  remainingUploads?: number
   title: string
   createdAt: string
   updatedAt: string

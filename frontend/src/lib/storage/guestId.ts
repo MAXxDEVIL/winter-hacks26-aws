@@ -1,21 +1,19 @@
 const KEY = 'chopframe:guest-id'
 
-function fallbackId() {
-  return `guest-${Date.now()}-${Math.random().toString(16).slice(2)}`
-}
+let sessionId: string | undefined
 
 export function getGuestId(): string {
-  if (typeof window === 'undefined') return fallbackId()
   try {
     const existing = window.localStorage.getItem(KEY)
-    if (existing) return existing
-    const id =
-      typeof crypto !== 'undefined' && 'randomUUID' in crypto
-        ? crypto.randomUUID()
-        : fallbackId()
+    if (
+      existing &&
+      /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i.test(existing)
+    )
+      return existing
+    const id = crypto.randomUUID()
     window.localStorage.setItem(KEY, id)
     return id
   } catch {
-    return fallbackId()
+    return (sessionId ??= crypto.randomUUID())
   }
 }
