@@ -39,14 +39,31 @@ function Navigation() {
             aria-label="Main navigation"
           >
             <Button
-              render={<NavLink to="/" end onClick={() => setOpen(false)} />}
+              render={
+                <NavLink
+                  to="/"
+                  end
+                  onClick={() => {
+                    setOpen(false)
+                    toggle.current?.focus()
+                  }}
+                />
+              }
               nativeButton={false}
               variant={pathname === '/' ? 'default' : 'neutral'}
             >
               Home
             </Button>
             <Button
-              render={<NavLink to="/upload" onClick={() => setOpen(false)} />}
+              render={
+                <NavLink
+                  to="/upload"
+                  onClick={() => {
+                    setOpen(false)
+                    toggle.current?.focus()
+                  }}
+                />
+              }
               nativeButton={false}
               variant={pathname.startsWith('/upload') ? 'default' : 'neutral'}
             >
@@ -77,7 +94,7 @@ export default function AppLayout() {
       <a className="skip-link" href="#main-content">
         Skip to content
       </a>
-      <Navigation key={pathname} />
+      <Navigation />
       <main
         id="main-content"
         ref={main}
