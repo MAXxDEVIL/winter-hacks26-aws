@@ -202,7 +202,7 @@ No separately configured CloudFront distribution, EC2 instance, database, or cus
   "idempotency_key": "uuid-v4"
 }
 ```
-`source`: `upload` (existing video, max 600s product limit) or `recording` (live recording, max 1200s product limit).
+`source`: `upload` (existing video, max 10 minutes) or `recording` (live recording, max 20 minutes).
 4. Success `200`:
 ```json
 {
@@ -262,8 +262,9 @@ Access patterns: GetItem by pk (status/auth/request/lock), TransactWriteItems fo
 ### Limits (defaults, configurable in SAM)
 - Daily quotas: 3/IP, 3/browser, 50/global (IST calendar day).
 - Max upload size: 300 MB (`MaxVideoBytes`, hard-capped at 300000000).
-- Product duration limits: upload 600s, recording 1200s.
-- Current effective processing limit: `MaxVideoSeconds` default 150s. Product ceilings remain 600s upload / 1200s recording; raise `MaxVideoSeconds` only after load-testing the deployed workflow.
+- Upload duration: 10 minutes (`UploadVideoSeconds`, hard-capped at 600s).
+- Recording duration: 20 minutes (`RecordingSeconds`, hard-capped at 1200s).
+- Effective processing ceiling: `MaxVideoSeconds` default 1200s. `AllowRecordingTests=true` keeps the 20-minute recording path enabled.
 - Upload reservation: 900s. Worker claim lease: 960s. Job record retention: 7 days.
 
 Supported formats: MP4 and WebM (vp8/vp9/av1 + opus/vorbis). Source (`upload` vs `recording`) is client-declared; backend enforces declared source limit and absolute ceilings, not provenance.
@@ -337,7 +338,7 @@ All workflow writes are conditional on `execution_arn`, `status=processing`, `st
 
 No routes, auth rules, token format, status values, or stage names changed. Frontend polling of `GET /status/{job_id}` stays identical. A successful transcription ends at `processing/video_analysis`; the UI should keep waiting for the recipe rather than treating it as done.
 
-`MaxVideoSeconds` remains the conservative effective processing ceiling (default 150). API request validation still advertises product limits of 600 s upload and 1200 s recording. `guest_seconds()` adds an unverified-source ceiling of 600; `AllowRecordingTests=true` raises that ceiling to 1200 only for isolated tests. Source remains client-declared; live recording provenance cannot be proven by the backend.
+`MaxVideoSeconds` defaults to 1200. API request validation allows 600 s upload and 1200 s recording. `guest_seconds()` uses the 600 s unverified-source ceiling unless `AllowRecordingTests=true`, which enables the 20-minute recording ceiling. Source remains client-declared; live recording provenance cannot be proven by the backend.
 
 ### IAM and security checks
 
@@ -357,7 +358,7 @@ policies:      6 Access Analyzer checks, findings []
 model:         packaged Faster Whisper small reports is_multilingual=True
 ```
 
-No AWS deployment was performed by this work. The running `sam-app` stack still reports `MaxVideoSeconds=300`; manual deploy commands below explicitly set `150`.
+No AWS deployment was performed by this work. The running `sam-app` stack still reports `MaxVideoSeconds=300`; manual deploy commands below set the 10-minute upload and 20-minute recording limits.
 
 ### Manual deploy
 
@@ -373,12 +374,14 @@ PATH="$PWD/.venv/bin:$PATH" DOCKER_HOST=unix:///run/user/1000/podman/podman.sock
 
 sam deploy --stack-name sam-app --region ap-south-1 \
   --capabilities CAPABILITY_IAM \
-  --parameter-overrides MaxVideoSeconds=150 AllowRecordingTests=false \
+  --parameter-overrides MaxVideoBytes=300000000 \
+    UploadVideoSeconds=600 RecordingSeconds=1200 \
+    MaxVideoSeconds=1200 AllowRecordingTests=true \
   --image-repositories TranscriptionWorker=994655851575.dkr.ecr.ap-south-1.amazonaws.com/samapp7427b055/transcriptionworkera12cc8e9repo \
   --image-repositories PrepareMedia=994655851575.dkr.ecr.ap-south-1.amazonaws.com/sam-app-transcription
 ```
 
-Keep `AllowRecordingTests=false` for the demo. For a 600 s or 1200 s live proof only, use an isolated stack or immediately restore `MaxVideoSeconds=150`; also override `MaxVideoSeconds=1200` and `AllowRecordingTests=true` for the 1200 s recording case.
+Template defaults now match these overrides. Keep `AllowRecordingTests=true` for the 20-minute recording path. Any guest can declare `source=recording`; backend cannot prove live capture.
 
 ### Live test commands
 
@@ -386,7 +389,7 @@ Keep `AllowRecordingTests=false` for the demo. For a 600 s or 1200 s live proof 
 API=https://wv6ky3jd3m.execute-api.ap-south-1.amazonaws.com
 FILE=/path/to/sample.mp4
 CONTENT_TYPE=video/mp4
-DURATION=150
+DURATION=600
 SIZE=$(stat -c%s "$FILE")
 BROWSER=$(python -c 'import uuid; print(uuid.uuid4())')
 IDEMPOTENCY=$(python -c 'import uuid; print(uuid.uuid4())')
@@ -440,8 +443,8 @@ Execution names equal `job_id`, so one `describe-execution` call maps an upload 
 ### Known limits and skipped checks
 
 - No live AWS deploy or runtime execution was done; local mocks and generated media only.
-- 600 s/1200 s live proofs need a temporary higher `MaxVideoSeconds`; default 150 remains.
-- Recording provenance is unverifiable; `AllowRecordingTests=true` belongs only in isolated tests.
+- 600 s/1200 s are now default product limits; live AWS timing remains unverified.
+- Recording provenance is unverifiable; `AllowRecordingTests=true` lets any guest declare a 20-minute recording.
 - 3900 s lease vs 3600 s workflow timeout leaves recovery to the EventBridge failure rule.
 - Old jobs claimed directly by the previous worker and lacking `execution_arn` are not resumed automatically; drain or replay them before rollout.
 - SAM build needs `.venv/bin` on `PATH` so PythonPipBuilder finds pip.

@@ -54,14 +54,14 @@ Parameters:
     MaxValue: 300000000
   MaxVideoSeconds:
     Type: Number
-    Default: 150
+    Default: 1200
     MinValue: 1
     MaxValue: 1200
   AllowRecordingTests:
     Type: String
-    Default: 'false'
+    Default: 'true'
     AllowedValues: ['true', 'false']
-    Description: Only for isolated tests. Allows unverified guests to request the recording ceiling.
+    Description: Allows unverified guests to request the 20-minute recording ceiling. Source label is client-declared.
   ChunkSeconds:
     Type: Number
     Default: 120
