@@ -15,15 +15,20 @@ import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Progress } from '@/components/ui/progress'
 import { isMockApiEnabled } from '../lib/api'
-import { env } from '../lib/env'
-import { runUploadFlow, validateVideoFile } from '../features/upload/uploadFlow'
+import {
+  runUploadFlow,
+  validateVideoFile,
+  validateVideoMeta,
+} from '../features/upload/uploadFlow'
 import type { UploadProgress } from '../features/upload/uploadFlow'
 import { ApiError } from '../lib/api/client'
-
-function formatBytes(bytes: number): string {
-  if (bytes < 1024 * 1024) return `${Math.max(1, Math.round(bytes / 1024))} KB`
-  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
-}
+import { readVideoMeta } from '../lib/media/videoMeta'
+import {
+  formatBytes,
+  formatDuration,
+  MAX_DURATION_SECONDS,
+  MAX_UPLOAD_BYTES,
+} from '../lib/media/limits'
 
 function progressLabel(progress: UploadProgress | null): string {
   if (!progress) return 'Ready to upload.'
@@ -40,6 +45,9 @@ export default function UploadPage() {
   const inputRef = useRef<HTMLInputElement>(null)
   const [file, setFile] = useState<File | null>(null)
   const [duration, setDuration] = useState<number | null>(null)
+  const [metaError, setMetaError] = useState<string | null>(null)
+  const [readingMeta, setReadingMeta] = useState(false)
+  const [confirmReady, setConfirmReady] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
   const [progress, setProgress] = useState<UploadProgress | null>(null)
@@ -56,10 +64,23 @@ export default function UploadPage() {
     [previewUrl],
   )
 
+  function clearSelection() {
+    setFile(null)
+    setDuration(null)
+    setMetaError(null)
+    setConfirmReady(false)
+    setProgress(null)
+    setError(null)
+    setReadingMeta(false)
+    if (inputRef.current) inputRef.current.value = ''
+  }
+
   function pickFile(next: File | null) {
     setError(null)
     setProgress(null)
     setDuration(null)
+    setMetaError(null)
+    setConfirmReady(false)
     if (!next) {
       setFile(null)
       return
@@ -73,8 +94,56 @@ export default function UploadPage() {
     setFile(next)
   }
 
+  async function handleLoadedMetadata(target: HTMLVideoElement) {
+    const nextDuration = Number.isFinite(target.duration)
+      ? target.duration
+      : null
+    setDuration(nextDuration)
+    if (!file) return
+    setReadingMeta(true)
+    try {
+      const meta = await readVideoMeta(file)
+      const problem = validateVideoMeta(file, meta)
+      if (problem) {
+        setMetaError(problem)
+        setConfirmReady(false)
+      } else {
+        setMetaError(null)
+      }
+    } catch (cause) {
+      setMetaError(
+        cause instanceof Error
+          ? cause.message
+          : 'Could not read video metadata.',
+      )
+      setConfirmReady(false)
+    } finally {
+      setReadingMeta(false)
+    }
+  }
+
   async function submit() {
-    if (!file || busy) return
+    if (!file || busy || readingMeta) return
+    const problem = validateVideoFile(file)
+    if (problem) {
+      setError(problem)
+      return
+    }
+    if (duration) {
+      const metaProblem = validateVideoMeta(file, {
+        durationSec: duration,
+        width: 0,
+        height: 0,
+      })
+      if (metaProblem) {
+        setError(metaProblem)
+        return
+      }
+    }
+    if (!confirmReady) {
+      setConfirmReady(true)
+      return
+    }
     setBusy(true)
     setError(null)
     try {
@@ -89,7 +158,6 @@ export default function UploadPage() {
           setRemainingUploads(cause.remainingUploads)
         }
         setError(cause.message)
-        // best-effort: mark local history failed if we know job id later; none here
       } else {
         setError(
           cause instanceof Error && !(cause instanceof ZodError)
@@ -98,6 +166,7 @@ export default function UploadPage() {
         )
       }
       setProgress(null)
+      setConfirmReady(false)
     } finally {
       setBusy(false)
     }
@@ -130,7 +199,8 @@ export default function UploadPage() {
         <CardHeader>
           <CardTitle>Cooking video</CardTitle>
           <CardDescription>
-            MP4 works best. Max {env.VITE_MAX_UPLOAD_MB} MB.
+            MP4/MOV/WebM. Max {formatDuration(MAX_DURATION_SECONDS)}. Max{' '}
+            {formatBytes(MAX_UPLOAD_BYTES)} after compression.
           </CardDescription>
         </CardHeader>
         <CardContent className="space-y-5">
@@ -140,8 +210,8 @@ export default function UploadPage() {
               ref={inputRef}
               id="video-file"
               type="file"
-              accept="video/*"
-              aria-invalid={error ? true : undefined}
+              accept="video/mp4,video/quicktime,video/webm,video/*"
+              aria-invalid={error || metaError ? true : undefined}
               onChange={(event) => pickFile(event.target.files?.[0] ?? null)}
               disabled={busy}
             />
@@ -154,9 +224,9 @@ export default function UploadPage() {
                 controls
                 preload="metadata"
                 src={previewUrl}
-                onLoadedMetadata={(event) =>
-                  setDuration(event.currentTarget.duration || null)
-                }
+                onLoadedMetadata={(event) => {
+                  void handleLoadedMetadata(event.currentTarget)
+                }}
               >
                 <track kind="captions" />
               </video>
@@ -171,34 +241,57 @@ export default function UploadPage() {
                 </div>
                 <div className="grid grid-cols-[90px_1fr] gap-2">
                   <dt className="font-heading">Duration</dt>
-                  <dd>
-                    {duration ? `${Math.round(duration)} sec` : 'Loading...'}
-                  </dd>
+                  <dd>{duration ? formatDuration(duration) : 'Loading...'}</dd>
                 </div>
               </dl>
             </div>
+          )}
+
+          {metaError && (
+            <Alert variant="destructive">
+              <AlertCircleIcon />
+              <AlertTitle>Video does not meet limits</AlertTitle>
+              <AlertDescription>{metaError}</AlertDescription>
+            </Alert>
+          )}
+
+          {confirmReady && !metaError && file && !busy && (
+            <Alert>
+              <AlertCircleIcon />
+              <AlertTitle>Ready to upload</AlertTitle>
+              <AlertDescription>
+                This will upload {file.name} ({formatBytes(file.size)}). Click
+                “Upload video” to continue.
+              </AlertDescription>
+            </Alert>
           )}
 
           <div className="flex flex-col gap-3 sm:flex-row sm:flex-wrap">
             {file && (
               <Button
                 variant="neutral"
-                onClick={() => {
-                  pickFile(null)
-                  if (inputRef.current) inputRef.current.value = ''
-                }}
+                onClick={clearSelection}
                 disabled={busy}
               >
                 Remove video
               </Button>
             )}
-            <Button onClick={() => void submit()} disabled={!file || busy}>
-              {busy ? 'Uploading...' : 'Generate recipe'}
+            <Button
+              onClick={() => void submit()}
+              disabled={!file || busy || readingMeta || !!metaError}
+            >
+              {busy
+                ? 'Uploading...'
+                : confirmReady
+                  ? 'Upload video'
+                  : 'Continue'}
             </Button>
           </div>
 
           <div className="space-y-2" aria-live="polite">
-            <p className="text-sm font-base">{progressLabel(progress)}</p>
+            <p className="text-sm font-base">
+              {readingMeta ? 'Checking video...' : progressLabel(progress)}
+            </p>
             {progress?.phase === 'uploading' && (
               <Progress
                 value={progress.percent ?? 0}

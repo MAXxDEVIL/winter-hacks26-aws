@@ -1,7 +1,14 @@
 import { createJob, presignUpload, uploadToSignedUrl } from '../../lib/api'
-import { env } from '../../lib/env'
 import { getGuestId } from '../../lib/storage/guestId'
 import { saveHistory } from '../../lib/storage/history'
+import {
+  formatBytes,
+  formatDuration,
+  MAX_DURATION_SECONDS,
+  MAX_INPUT_BYTES,
+  MAX_UPLOAD_BYTES,
+} from '../../lib/media/limits'
+import type { VideoMeta } from '../../lib/media/videoMeta'
 
 export type UploadProgress = {
   phase: 'presign' | 'uploading' | 'creating-job' | 'done'
@@ -13,16 +20,42 @@ export type UploadResult = {
   remainingUploads?: number
 }
 
+const ALLOWED_VIDEO_TYPES = new Set([
+  'video/mp4',
+  'video/quicktime',
+  'video/webm',
+  'video/x-m4v',
+])
+
 export function validateVideoFile(file: File): string | null {
   if (!file.type.startsWith('video/')) {
     return 'Choose a video file.'
   }
+  if (file.type && !ALLOWED_VIDEO_TYPES.has(file.type)) {
+    return 'Unsupported video format. Use MP4, MOV, or WebM.'
+  }
   if (file.size === 0) {
     return 'File is empty. Choose a video with content.'
   }
-  const maxBytes = env.VITE_MAX_UPLOAD_MB * 1024 * 1024
-  if (file.size > maxBytes) {
-    return `File is too large. Maximum size is ${env.VITE_MAX_UPLOAD_MB} MB.`
+  if (file.size > MAX_INPUT_BYTES) {
+    return `File is too large to process in the browser. Maximum input size is ${formatBytes(MAX_INPUT_BYTES)}.`
+  }
+  return null
+}
+
+export function validateVideoMeta(
+  file: File,
+  meta: VideoMeta | null,
+): string | null {
+  if (!meta) return null
+  if (!Number.isFinite(meta.durationSec) || meta.durationSec <= 0) {
+    return 'Could not read video duration. Try a different file.'
+  }
+  if (meta.durationSec > MAX_DURATION_SECONDS) {
+    return `Video is too long (${formatDuration(meta.durationSec)}). Maximum duration is ${formatDuration(MAX_DURATION_SECONDS)}.`
+  }
+  if (file.size > MAX_UPLOAD_BYTES) {
+    return `File is ${formatBytes(file.size)}. Maximum upload size is ${formatBytes(MAX_UPLOAD_BYTES)}. Compression step is not available yet, so this file cannot be uploaded now.`
   }
   return null
 }
