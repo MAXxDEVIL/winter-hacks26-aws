@@ -12,6 +12,13 @@ import { Skeleton } from '@/components/ui/skeleton'
 import { deleteHistory, listHistory } from '../lib/storage/history'
 import type { HistoryRecord } from '../lib/storage/history'
 
+let uploadPrefetched = false
+function prefetchUpload() {
+  if (uploadPrefetched) return
+  uploadPrefetched = true
+  void import('./UploadPage')
+}
+
 function statusLabel(status: HistoryRecord['status']): string {
   if (status === 'uploading') return 'Uploading'
   if (status === 'processing') return 'Processing'
@@ -60,7 +67,14 @@ export default function HomePage() {
           <Button
             size="lg"
             className="min-h-11"
-            render={<Link to="/upload" />}
+            render={
+              <Link
+                to="/upload"
+                onFocus={prefetchUpload}
+                onMouseEnter={prefetchUpload}
+                onPointerDown={prefetchUpload}
+              />
+            }
             nativeButton={false}
           >
             Upload a video

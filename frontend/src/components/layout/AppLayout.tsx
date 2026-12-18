@@ -3,6 +3,13 @@ import { Link, NavLink, Outlet, useLocation } from 'react-router'
 import { Button } from '@/components/ui/button'
 import { Skeleton } from '@/components/ui/skeleton'
 
+let uploadPrefetched = false
+function prefetchUpload() {
+  if (uploadPrefetched) return
+  uploadPrefetched = true
+  void import('../../pages/UploadPage')
+}
+
 function Navigation() {
   const [open, setOpen] = useState(false)
   const toggle = useRef<HTMLButtonElement>(null)
@@ -58,6 +65,9 @@ function Navigation() {
               render={
                 <NavLink
                   to="/upload"
+                  onFocus={prefetchUpload}
+                  onMouseEnter={prefetchUpload}
+                  onPointerDown={prefetchUpload}
                   onClick={() => {
                     setOpen(false)
                     toggle.current?.focus()
@@ -88,6 +98,30 @@ export default function AppLayout() {
       previousPath.current = pathname
     }
   }, [pathname])
+
+  useEffect(() => {
+    const w = window as Window & {
+      requestIdleCallback?: (
+        cb: () => void,
+        opts?: { timeout: number },
+      ) => number
+      cancelIdleCallback?: (id: number) => void
+    }
+    const id = w.requestIdleCallback
+      ? w.requestIdleCallback(
+          () => {
+            void import('../../pages/UploadPage')
+          },
+          { timeout: 1500 },
+        )
+      : window.setTimeout(() => {
+          void import('../../pages/UploadPage')
+        }, 800)
+    return () => {
+      if (w.cancelIdleCallback) w.cancelIdleCallback(id)
+      else window.clearTimeout(id)
+    }
+  }, [])
 
   return (
     <div className="app-shell">

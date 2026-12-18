@@ -25,8 +25,6 @@
   --font-weight-base: 500;
   --font-weight-heading: 700;
   --shadow-shadow: var(--shadow);
-  --animate-marquee: marquee 5s linear infinite;
-  --animate-marquee2: marquee2 5s linear infinite;
 }
 
 @layer base {
@@ -84,21 +82,4 @@ textarea {
 video,
 img {
   max-width: 100%;
-}
-
-@keyframes marquee {
-  0% {
-    transform: translateX(0%);
-  }
-  100% {
-    transform: translateX(-100%);
-  }
-}
-@keyframes marquee2 {
-  0% {
-    transform: translateX(100%);
-  }
-  100% {
-    transform: translateX(0%);
-  }
 }
