@@ -1,11 +1,12 @@
 import { useEffect, useRef, useState, Suspense } from 'react'
 import { Link, NavLink, Outlet, useLocation } from 'react-router'
-import { Button, buttonVariants } from '@/components/ui/button'
+import { Button } from '@/components/ui/button'
 import { Skeleton } from '@/components/ui/skeleton'
 
 function Navigation() {
   const [open, setOpen] = useState(false)
   const toggle = useRef<HTMLButtonElement>(null)
+  const { pathname } = useLocation()
 
   return (
     <header className="site-header">
@@ -37,16 +38,20 @@ function Navigation() {
             className={`primary-navigation${open ? ' is-open' : ''}`}
             aria-label="Main navigation"
           >
-            <NavLink to="/" end onClick={() => setOpen(false)}>
+            <Button
+              render={<NavLink to="/" end onClick={() => setOpen(false)} />}
+              nativeButton={false}
+              variant={pathname === '/' ? 'default' : 'neutral'}
+            >
               Home
-            </NavLink>
-            <NavLink
-              to="/upload"
-              className={buttonVariants({ variant: 'default' })}
-              onClick={() => setOpen(false)}
+            </Button>
+            <Button
+              render={<NavLink to="/upload" onClick={() => setOpen(false)} />}
+              nativeButton={false}
+              variant={pathname.startsWith('/upload') ? 'default' : 'neutral'}
             >
               Upload video
-            </NavLink>
+            </Button>
           </nav>
         </div>
       </div>

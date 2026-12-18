@@ -14,6 +14,15 @@ vi.mock('../features/upload/uploadFlow', () => ({
   validateVideoFile: (file: File) =>
     file.type.startsWith('video/') ? null : 'Choose a video file.',
   validateVideoMeta: () => null,
+  validateReadyForUpload: (
+    file: File,
+    meta: { durationSec: number; width: number; height: number } | null,
+  ) => {
+    if (!file.type.startsWith('video/')) return 'Choose a video file.'
+    if (meta && meta.durationSec > 240) return 'Video is too long.'
+    if (file.size > 200 * 1024 * 1024) return 'Compress it before uploading.'
+    return null
+  },
   needsCompression: (file: File) => file.size > 200 * 1024 * 1024,
 }))
 

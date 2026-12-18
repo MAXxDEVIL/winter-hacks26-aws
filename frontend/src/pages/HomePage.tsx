@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link } from 'react-router'
 import { Button, buttonVariants } from '@/components/ui/button'
 import {
@@ -10,7 +10,6 @@ import {
 } from '@/components/ui/card'
 import { deleteHistory, listHistory } from '../lib/storage/history'
 import type { HistoryRecord } from '../lib/storage/history'
-import { cn } from '@/lib/utils'
 
 function statusLabel(status: HistoryRecord['status']): string {
   if (status === 'uploading') return 'Uploading'
@@ -35,19 +34,16 @@ const STEPS = [
 ] as const
 
 export default function HomePage() {
-  const [items, setItems] = useState<HistoryRecord[]>([])
-
-  async function refresh() {
-    setItems(await listHistory())
-  }
-
-  useEffect(() => {
-    void refresh()
-  }, [])
+  const queryClient = useQueryClient()
+  const historyQuery = useQuery({
+    queryKey: ['history'],
+    queryFn: listHistory,
+  })
+  const items = historyQuery.data ?? []
 
   async function remove(jobId: string) {
     await deleteHistory(jobId)
-    await refresh()
+    await queryClient.invalidateQueries({ queryKey: ['history'] })
   }
 
   return (
@@ -60,12 +56,14 @@ export default function HomePage() {
           steps, and timestamps — no account needed.
         </p>
         <div className="flex flex-col gap-3 sm:flex-row sm:items-center">
-          <Link
-            to="/upload"
-            className={cn(buttonVariants({ size: 'lg' }), 'min-h-11')}
+          <Button
+            size="lg"
+            className="min-h-11"
+            render={<Link to="/upload" />}
+            nativeButton={false}
           >
             Upload a video
-          </Link>
+          </Button>
           <p className="text-sm font-base text-foreground/80">
             Guest mode · 3 uploads/day · 4 min max
           </p>

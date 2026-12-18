@@ -19,6 +19,7 @@ import { ApiError } from '../lib/api/client'
 import {
   needsCompression,
   runUploadFlow,
+  validateReadyForUpload,
   validateVideoFile,
   validateVideoMeta,
 } from '../features/upload/uploadFlow'
@@ -495,26 +496,12 @@ export default function UploadPage() {
 
   async function submit() {
     if (!file || busy || readingMeta || compressing) return
-    const problem = validateVideoFile(file)
+    const problem = validateReadyForUpload(
+      file,
+      duration !== null ? { durationSec: duration, width: 0, height: 0 } : null,
+    )
     if (problem) {
       setError(problem)
-      return
-    }
-    if (duration) {
-      const metaProblem = validateVideoMeta(file, {
-        durationSec: duration,
-        width: 0,
-        height: 0,
-      })
-      if (metaProblem) {
-        setError(metaProblem)
-        return
-      }
-    }
-    if (needsCompression(file)) {
-      setError(
-        `File is ${formatBytes(file.size)}. Compress it to ${formatBytes(MAX_UPLOAD_BYTES)} or less before uploading.`,
-      )
       return
     }
     if (!confirmReady) {

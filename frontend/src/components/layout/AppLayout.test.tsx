@@ -34,7 +34,7 @@ it('closes navigation and focuses main content after a route change', async () =
     </MemoryRouter>,
   )
   await user.click(screen.getByRole('button', { name: 'Menu' }))
-  await user.click(screen.getByRole('link', { name: 'Upload video' }))
+  await user.click(screen.getByRole('button', { name: 'Upload video' }))
   expect(screen.getByRole('heading', { name: 'Upload' })).toBeVisible()
   expect(screen.getByRole('button', { name: 'Menu' })).toHaveAttribute(
     'aria-expanded',
