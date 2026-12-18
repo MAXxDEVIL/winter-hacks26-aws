@@ -8,6 +8,7 @@ import {
   CardHeader,
   CardTitle,
 } from '@/components/ui/card'
+import { Skeleton } from '@/components/ui/skeleton'
 import { deleteHistory, listHistory } from '../lib/storage/history'
 import type { HistoryRecord } from '../lib/storage/history'
 
@@ -91,8 +92,18 @@ export default function HomePage() {
             Saved locally in this browser. Pending jobs can be reopened.
           </CardDescription>
         </CardHeader>
-        <CardContent className="space-y-3">
-          {items.length === 0 && (
+        <CardContent className="space-y-3 min-h-[120px]">
+          {historyQuery.isPending && (
+            <div
+              className="border-2 border-border bg-secondary-background p-4 shadow-shadow space-y-2"
+              aria-hidden="true"
+            >
+              <Skeleton className="h-5 w-2/3" />
+              <Skeleton className="h-4 w-full" />
+              <Skeleton className="h-4 w-1/3" />
+            </div>
+          )}
+          {!historyQuery.isPending && items.length === 0 && (
             <div className="border-2 border-border bg-background p-4">
               <p className="font-heading">No recipes yet</p>
               <p className="mt-1 text-sm text-foreground/80">
@@ -100,45 +111,46 @@ export default function HomePage() {
               </p>
             </div>
           )}
-          {items.map((item) => (
-            <div
-              key={item.jobId}
-              className="border-2 border-border bg-secondary-background p-3 shadow-shadow space-y-2"
-            >
-              <div className="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between">
-                <div className="min-w-0">
-                  <p className="font-heading break-words">
-                    {item.title || 'Untitled recipe'}
-                  </p>
-                  <p className="text-sm text-foreground/70 break-all">
-                    {item.jobId}
-                  </p>
-                  <p className="text-sm">
-                    {statusLabel(item.status)} ·{' '}
-                    {new Date(item.updatedAt).toLocaleString()}
-                  </p>
-                </div>
-                <div className="flex gap-2">
-                  <Link
-                    to={`/jobs/${item.jobId}`}
-                    className={buttonVariants({
-                      variant: 'neutral',
-                      size: 'sm',
-                    })}
-                  >
-                    Open
-                  </Link>
-                  <Button
-                    variant="neutral"
-                    size="sm"
-                    onClick={() => void remove(item.jobId)}
-                  >
-                    Delete
-                  </Button>
+          {!historyQuery.isPending &&
+            items.map((item) => (
+              <div
+                key={item.jobId}
+                className="border-2 border-border bg-secondary-background p-3 shadow-shadow space-y-2"
+              >
+                <div className="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between">
+                  <div className="min-w-0">
+                    <p className="font-heading break-words">
+                      {item.title || 'Untitled recipe'}
+                    </p>
+                    <p className="text-sm text-foreground/70 break-all">
+                      {item.jobId}
+                    </p>
+                    <p className="text-sm">
+                      {statusLabel(item.status)} ·{' '}
+                      {new Date(item.updatedAt).toLocaleString()}
+                    </p>
+                  </div>
+                  <div className="flex gap-2">
+                    <Link
+                      to={`/jobs/${item.jobId}`}
+                      className={buttonVariants({
+                        variant: 'neutral',
+                        size: 'sm',
+                      })}
+                    >
+                      Open
+                    </Link>
+                    <Button
+                      variant="neutral"
+                      size="sm"
+                      onClick={() => void remove(item.jobId)}
+                    >
+                      Delete
+                    </Button>
+                  </div>
                 </div>
               </div>
-            </div>
-          ))}
+            ))}
         </CardContent>
       </Card>
     </div>

@@ -1,8 +1,8 @@
 import { lazy } from 'react'
 import { BrowserRouter, Route, Routes } from 'react-router'
 import AppLayout from '../components/layout/AppLayout'
+import HomePage from '../pages/HomePage'
 
-const HomePage = lazy(() => import('../pages/HomePage'))
 const UploadPage = lazy(() => import('../pages/UploadPage'))
 const JobPage = lazy(() => import('../pages/JobPage'))
 const NotFoundPage = lazy(() => import('../pages/NotFoundPage'))
