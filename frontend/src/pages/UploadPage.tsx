@@ -15,20 +15,26 @@ import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Progress } from '@/components/ui/progress'
 import { isMockApiEnabled } from '../lib/api'
+import { ApiError } from '../lib/api/client'
 import {
+  needsCompression,
   runUploadFlow,
   validateVideoFile,
   validateVideoMeta,
 } from '../features/upload/uploadFlow'
 import type { UploadProgress } from '../features/upload/uploadFlow'
-import { ApiError } from '../lib/api/client'
-import { readVideoMeta } from '../lib/media/videoMeta'
+import {
+  canCompressInBrowser,
+  compressVideoFile,
+} from '../lib/media/compressVideo'
+import type { CompressionProgress } from '../lib/media/compressVideo'
 import {
   formatBytes,
   formatDuration,
   MAX_DURATION_SECONDS,
   MAX_UPLOAD_BYTES,
 } from '../lib/media/limits'
+import { readVideoMeta } from '../lib/media/videoMeta'
 
 function progressLabel(progress: UploadProgress | null): string {
   if (!progress) return 'Ready to upload.'
@@ -42,8 +48,11 @@ function progressLabel(progress: UploadProgress | null): string {
 
 export default function UploadPage() {
   const navigate = useNavigate()
-  const inputRef = useRef<HTMLInputElement>(null)
+  const inputRef = useRef<HTMLInputElement | null>(null)
+  const abortRef = useRef<AbortController | null>(null)
+
   const [file, setFile] = useState<File | null>(null)
+  const [sourceFile, setSourceFile] = useState<File | null>(null)
   const [duration, setDuration] = useState<number | null>(null)
   const [metaError, setMetaError] = useState<string | null>(null)
   const [readingMeta, setReadingMeta] = useState(false)
@@ -52,20 +61,60 @@ export default function UploadPage() {
   const [busy, setBusy] = useState(false)
   const [progress, setProgress] = useState<UploadProgress | null>(null)
   const [remainingUploads, setRemainingUploads] = useState<number | null>(null)
+
+  const [compression, setCompression] = useState<CompressionProgress | null>(
+    null,
+  )
+  const [compressing, setCompressing] = useState(false)
+  const [compressionSupported, setCompressionSupported] = useState<
+    boolean | null
+  >(null)
+  const [compressionSupportReason, setCompressionSupportReason] = useState<
+    string | null
+  >(null)
+
   const previewUrl = useMemo(
     () => (file ? URL.createObjectURL(file) : null),
     [file],
   )
 
-  useEffect(
-    () => () => {
+  useEffect(() => {
+    return () => {
       if (previewUrl) URL.revokeObjectURL(previewUrl)
-    },
-    [previewUrl],
-  )
+    }
+  }, [previewUrl])
+
+  useEffect(() => {
+    let active = true
+    void canCompressInBrowser()
+      .then((result) => {
+        if (!active) return
+        setCompressionSupported(result.ok)
+        setCompressionSupportReason(result.reason ?? null)
+      })
+      .catch(() => {
+        if (!active) return
+        setCompressionSupported(false)
+        setCompressionSupportReason(
+          'Could not check browser compression support.',
+        )
+      })
+    return () => {
+      active = false
+    }
+  }, [])
+
+  function resetCompression() {
+    abortRef.current?.abort()
+    abortRef.current = null
+    setCompression(null)
+    setCompressing(false)
+  }
 
   function clearSelection() {
+    resetCompression()
     setFile(null)
+    setSourceFile(null)
     setDuration(null)
     setMetaError(null)
     setConfirmReady(false)
@@ -76,11 +125,13 @@ export default function UploadPage() {
   }
 
   function pickFile(next: File | null) {
+    resetCompression()
     setError(null)
     setProgress(null)
     setDuration(null)
     setMetaError(null)
     setConfirmReady(false)
+    setSourceFile(next)
     if (!next) {
       setFile(null)
       return
@@ -122,8 +173,58 @@ export default function UploadPage() {
     }
   }
 
+  async function handleCompress() {
+    if (!file || compressing || busy) return
+    if (compressionSupported === false) {
+      setError(
+        compressionSupportReason ??
+          'Compression is not supported in this browser.',
+      )
+      return
+    }
+    const controller = new AbortController()
+    abortRef.current = controller
+    setCompressing(true)
+    setError(null)
+    setConfirmReady(false)
+    setCompression({
+      phase: 'checking',
+      percent: null,
+      message: 'Checking video...',
+    })
+    try {
+      const result = await compressVideoFile(file, {
+        signal: controller.signal,
+        onProgress: setCompression,
+      })
+      setFile(result.file)
+      setCompression({
+        phase: 'done',
+        percent: 100,
+        message: result.skipped
+          ? (result.reason ?? 'No compression needed.')
+          : `Compressed ${formatBytes(result.originalBytes)} → ${formatBytes(result.outputBytes)}.`,
+      })
+      // Re-read duration for compressed file metadata state.
+      setDuration(null)
+      setMetaError(null)
+    } catch (cause) {
+      const message =
+        cause instanceof Error ? cause.message : 'Compression failed.'
+      if (message === 'Compression canceled.') {
+        setCompression({ phase: 'canceled', percent: null, message })
+      } else {
+        setError(message)
+        setCompression(null)
+      }
+    } finally {
+      setCompressing(false)
+      if (abortRef.current === controller) abortRef.current = null
+    }
+  }
+
   async function submit() {
-    if (!file || busy || readingMeta) return
+    if (!file || busy || readingMeta || compressing) return
     const problem = validateVideoFile(file)
     if (problem) {
       setError(problem)
@@ -139,6 +240,12 @@ export default function UploadPage() {
         setError(metaProblem)
         return
       }
+    }
+    if (needsCompression(file)) {
+      setError(
+        `File is ${formatBytes(file.size)}. Compress it to ${formatBytes(MAX_UPLOAD_BYTES)} or less before uploading.`,
+      )
+      return
     }
     if (!confirmReady) {
       setConfirmReady(true)
@@ -172,8 +279,18 @@ export default function UploadPage() {
     }
   }
 
+  const mock = isMockApiEnabled()
+  const mustCompress = file ? needsCompression(file) : false
+  const canSubmit =
+    !!file &&
+    !busy &&
+    !readingMeta &&
+    !compressing &&
+    !metaError &&
+    !mustCompress
+
   return (
-    <section className="max-w-4xl space-y-6">
+    <section className="max-w-[800px] space-y-6">
       <div>
         <p className="eyebrow">YOUR FOOTAGE, YOUR RECIPE</p>
         <h1>Video upload</h1>
@@ -187,64 +304,85 @@ export default function UploadPage() {
         )}
       </div>
 
-      {isMockApiEnabled() && (
+      {mock && (
         <Alert>
           <AlertCircleIcon />
           <AlertTitle>Mock mode is on</AlertTitle>
-          <AlertDescription>No real video is analyzed.</AlertDescription>
+          <AlertDescription>
+            Upload uses a local mock API. No real video leaves this browser.
+          </AlertDescription>
         </Alert>
       )}
 
       <Card>
         <CardHeader>
-          <CardTitle>Cooking video</CardTitle>
+          <CardTitle>Choose a video</CardTitle>
           <CardDescription>
             MP4/MOV/WebM. Max {formatDuration(MAX_DURATION_SECONDS)}. Max{' '}
             {formatBytes(MAX_UPLOAD_BYTES)} after compression.
           </CardDescription>
         </CardHeader>
-        <CardContent className="space-y-5">
-          <div className="grid gap-2">
+        <CardContent className="space-y-4">
+          <div className="space-y-2">
             <Label htmlFor="video-file">Video file</Label>
             <Input
-              ref={inputRef}
               id="video-file"
+              ref={inputRef}
               type="file"
               accept="video/mp4,video/quicktime,video/webm,video/*"
               aria-invalid={error || metaError ? true : undefined}
               onChange={(event) => pickFile(event.target.files?.[0] ?? null)}
-              disabled={busy}
+              disabled={busy || compressing}
             />
           </div>
 
           {file && previewUrl && (
-            <div className="space-y-4">
+            <div className="border-2 border-border bg-secondary-background p-3 shadow-shadow space-y-3">
               <video
-                className="w-full max-h-[56vh] border-2 border-border bg-black"
+                className="w-full max-h-[360px] bg-black"
                 controls
+                playsInline
                 preload="metadata"
                 src={previewUrl}
                 onLoadedMetadata={(event) => {
                   void handleLoadedMetadata(event.currentTarget)
                 }}
-              >
-                <track kind="captions" />
-              </video>
-              <dl className="grid gap-2 text-sm">
-                <div className="grid grid-cols-[90px_1fr] gap-2">
+              />
+              <dl className="grid gap-1 text-sm sm:grid-cols-2">
+                <div>
                   <dt className="font-heading">File</dt>
-                  <dd className="break-words">{file.name}</dd>
+                  <dd className="break-all">{file.name}</dd>
                 </div>
-                <div className="grid grid-cols-[90px_1fr] gap-2">
+                <div>
                   <dt className="font-heading">Size</dt>
-                  <dd>{formatBytes(file.size)}</dd>
+                  <dd>
+                    {formatBytes(file.size)}
+                    {sourceFile && sourceFile !== file ? (
+                      <span className="text-foreground/70">
+                        {' '}
+                        (from {formatBytes(sourceFile.size)})
+                      </span>
+                    ) : null}
+                  </dd>
                 </div>
-                <div className="grid grid-cols-[90px_1fr] gap-2">
+                <div>
+                  <dt className="font-heading">Type</dt>
+                  <dd>{file.type || 'unknown'}</dd>
+                </div>
+                <div>
                   <dt className="font-heading">Duration</dt>
                   <dd>{duration ? formatDuration(duration) : 'Loading...'}</dd>
                 </div>
               </dl>
             </div>
+          )}
+
+          {error && (
+            <Alert variant="destructive">
+              <AlertCircleIcon />
+              <AlertTitle>Upload problem</AlertTitle>
+              <AlertDescription>{error}</AlertDescription>
+            </Alert>
           )}
 
           {metaError && (
@@ -255,7 +393,39 @@ export default function UploadPage() {
             </Alert>
           )}
 
-          {confirmReady && !metaError && file && !busy && (
+          {mustCompress && !metaError && (
+            <Alert>
+              <AlertCircleIcon />
+              <AlertTitle>Compression needed</AlertTitle>
+              <AlertDescription>
+                This file is {formatBytes(file?.size ?? 0)}. Compress it to{' '}
+                {formatBytes(MAX_UPLOAD_BYTES)} or less before upload.
+              </AlertDescription>
+            </Alert>
+          )}
+
+          {compression && (
+            <div className="space-y-2" aria-live="polite">
+              <p className="text-sm font-base">{compression.message}</p>
+              {compression.percent !== null && (
+                <Progress value={compression.percent} />
+              )}
+            </div>
+          )}
+
+          {compressionSupported === false && mustCompress && (
+            <Alert variant="destructive">
+              <AlertCircleIcon />
+              <AlertTitle>Compression unavailable</AlertTitle>
+              <AlertDescription>
+                {compressionSupportReason ??
+                  'This browser cannot compress video here.'}{' '}
+                Use a smaller/shorter file or a supported browser.
+              </AlertDescription>
+            </Alert>
+          )}
+
+          {confirmReady && !metaError && !mustCompress && file && !busy && (
             <Alert>
               <AlertCircleIcon />
               <AlertTitle>Ready to upload</AlertTitle>
@@ -271,15 +441,31 @@ export default function UploadPage() {
               <Button
                 variant="neutral"
                 onClick={clearSelection}
-                disabled={busy}
+                disabled={busy || compressing}
               >
                 Remove video
               </Button>
             )}
-            <Button
-              onClick={() => void submit()}
-              disabled={!file || busy || readingMeta || !!metaError}
-            >
+            {mustCompress && (
+              <Button
+                variant="neutral"
+                onClick={() => void handleCompress()}
+                disabled={
+                  !file || busy || compressing || compressionSupported === false
+                }
+              >
+                {compressing ? 'Compressing...' : 'Compress video'}
+              </Button>
+            )}
+            {compressing && (
+              <Button
+                variant="neutral"
+                onClick={() => abortRef.current?.abort()}
+              >
+                Cancel compression
+              </Button>
+            )}
+            <Button onClick={() => void submit()} disabled={!canSubmit}>
               {busy
                 ? 'Uploading...'
                 : confirmReady
@@ -288,37 +474,21 @@ export default function UploadPage() {
             </Button>
           </div>
 
-          <div className="space-y-2" aria-live="polite">
+          <div aria-live="polite" className="space-y-2">
             <p className="text-sm font-base">
               {readingMeta ? 'Checking video...' : progressLabel(progress)}
             </p>
-            {progress?.phase === 'uploading' && (
-              <Progress
-                value={progress.percent ?? 0}
-                aria-label="Upload progress"
-              />
+            {progress?.phase === 'uploading' && progress.percent !== null && (
+              <Progress value={progress.percent} />
             )}
           </div>
         </CardContent>
       </Card>
 
-      {error && (
-        <Alert variant="destructive">
-          <AlertCircleIcon />
-          <AlertTitle>Upload problem</AlertTitle>
-          <AlertDescription>
-            <p>{error}</p>
-            <Button
-              variant="neutral"
-              size="sm"
-              className="mt-3"
-              onClick={() => inputRef.current?.click()}
-            >
-              Try again
-            </Button>
-          </AlertDescription>
-        </Alert>
-      )}
+      <p className="text-sm text-foreground/80">
+        Do not upload private or sensitive video. Demo app; generated recipes
+        may be wrong.
+      </p>
     </section>
   )
 }

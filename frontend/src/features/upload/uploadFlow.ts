@@ -54,8 +54,24 @@ export function validateVideoMeta(
   if (meta.durationSec > MAX_DURATION_SECONDS) {
     return `Video is too long (${formatDuration(meta.durationSec)}). Maximum duration is ${formatDuration(MAX_DURATION_SECONDS)}.`
   }
+  if (file.size > MAX_INPUT_BYTES) {
+    return `File is too large to process in the browser. Maximum input size is ${formatBytes(MAX_INPUT_BYTES)}.`
+  }
+  return null
+}
+
+export function needsCompression(file: File): boolean {
+  return file.size > MAX_UPLOAD_BYTES
+}
+
+export function validateReadyForUpload(
+  file: File,
+  meta: VideoMeta | null,
+): string | null {
+  const base = validateVideoFile(file) ?? validateVideoMeta(file, meta)
+  if (base) return base
   if (file.size > MAX_UPLOAD_BYTES) {
-    return `File is ${formatBytes(file.size)}. Maximum upload size is ${formatBytes(MAX_UPLOAD_BYTES)}. Compression step is not available yet, so this file cannot be uploaded now.`
+    return `File is ${formatBytes(file.size)}. Compress it to ${formatBytes(MAX_UPLOAD_BYTES)} or less before uploading.`
   }
   return null
 }

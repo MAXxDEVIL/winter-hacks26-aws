@@ -6,16 +6,24 @@ import UploadPage from './UploadPage'
 
 const runUploadFlow = vi.fn()
 const readVideoMeta = vi.fn()
+const canCompressInBrowser = vi.fn()
+const compressVideoFile = vi.fn()
 
 vi.mock('../features/upload/uploadFlow', () => ({
   runUploadFlow: (...args: unknown[]) => runUploadFlow(...args),
   validateVideoFile: (file: File) =>
     file.type.startsWith('video/') ? null : 'Choose a video file.',
   validateVideoMeta: () => null,
+  needsCompression: (file: File) => file.size > 200 * 1024 * 1024,
 }))
 
 vi.mock('../lib/media/videoMeta', () => ({
   readVideoMeta: (...args: unknown[]) => readVideoMeta(...args),
+}))
+
+vi.mock('../lib/media/compressVideo', () => ({
+  canCompressInBrowser: (...args: unknown[]) => canCompressInBrowser(...args),
+  compressVideoFile: (...args: unknown[]) => compressVideoFile(...args),
 }))
 
 function renderPage() {
@@ -33,11 +41,14 @@ describe('UploadPage', () => {
   beforeEach(() => {
     runUploadFlow.mockReset()
     readVideoMeta.mockReset()
+    canCompressInBrowser.mockReset()
+    compressVideoFile.mockReset()
     readVideoMeta.mockResolvedValue({
       durationSec: 30,
       width: 1280,
       height: 720,
     })
+    canCompressInBrowser.mockResolvedValue({ ok: true })
     vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:video')
     vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {})
   })
