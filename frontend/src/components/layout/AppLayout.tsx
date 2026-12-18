@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, Suspense } from 'react'
 import { Link, NavLink, Outlet, useLocation } from 'react-router'
-import { BrutalButton } from '../ui/BrutalButton'
-import { LoadingSkeleton } from '../ui/LoadingSkeleton'
+import { Button } from '@/components/ui/button'
+import { Skeleton } from '@/components/ui/skeleton'
 
 function Navigation() {
   const [open, setOpen] = useState(false)
@@ -22,16 +22,16 @@ function Navigation() {
             }
           }}
         >
-          <BrutalButton
+          <Button
             ref={toggle}
-            variant="secondary"
-            className="menu-toggle"
+            variant="neutral"
+            className="menu-toggle md:hidden"
             aria-expanded={open}
             aria-controls="primary-navigation"
             onClick={() => setOpen(!open)}
           >
             {open ? 'Close' : 'Menu'}
-          </BrutalButton>
+          </Button>
           <nav
             id="primary-navigation"
             className={`primary-navigation${open ? ' is-open' : ''}`}
@@ -79,7 +79,15 @@ export default function AppLayout() {
         tabIndex={-1}
         className="page-width page-content"
       >
-        <Suspense fallback={<LoadingSkeleton />}>
+        <Suspense
+          fallback={
+            <div className="page-width py-10 space-y-3">
+              <Skeleton className="h-10 w-2/3" />
+              <Skeleton className="h-24 w-full" />
+              <Skeleton className="h-24 w-full" />
+            </div>
+          }
+        >
           <Outlet />
         </Suspense>
       </main>

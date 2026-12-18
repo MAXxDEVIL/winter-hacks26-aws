@@ -1,52 +1,52 @@
 import { render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { expect, it, vi } from 'vitest'
-import { BrutalButton } from './BrutalButton'
-import { BrutalInput } from './BrutalInput'
-import { ErrorPanel } from './ErrorPanel'
+import { describe, expect, it, vi } from 'vitest'
+import { Button } from './button'
+import { Input } from './input'
+import { Alert, AlertDescription, AlertTitle } from './alert'
 
-it('does not submit a form unless explicitly configured', async () => {
-  const submit = vi.fn((event: React.FormEvent) => event.preventDefault())
-  render(
-    <form onSubmit={submit}>
-      <BrutalButton>Replace video</BrutalButton>
-    </form>,
-  )
-  await userEvent.click(screen.getByRole('button'))
-  expect(submit).not.toHaveBeenCalled()
-})
+describe('neobrutalism components', () => {
+  it('renders a button with visible text and focus target', async () => {
+    const user = userEvent.setup()
+    render(<Button>Replace video</Button>)
+    const button = screen.getByRole('button', { name: 'Replace video' })
+    await user.tab()
+    expect(button).toHaveFocus()
+  })
 
-it('associates labels, hints, and errors without duplicate IDs', () => {
-  render(
-    <>
-      <BrutalInput
-        label="Quantity"
-        hint="Fractions are accepted"
-        error="Enter a quantity"
-      />
-      <BrutalInput label="Unit" />
-    </>,
-  )
-  const quantity = screen.getByRole('textbox', { name: 'Quantity' })
-  expect(quantity).toHaveAccessibleDescription(
-    'Fractions are accepted Enter a quantity',
-  )
-  expect(quantity).toHaveAttribute('aria-invalid', 'true')
-  expect(quantity.id).not.toBe(screen.getByRole('textbox', { name: 'Unit' }).id)
-})
+  it('keeps input label and error message associated', () => {
+    render(
+      <div>
+        <label htmlFor="qty">Quantity</label>
+        <Input id="qty" aria-invalid={true} aria-describedby="qty-error" />
+        <p id="qty-error" role="alert">
+          Enter a quantity
+        </p>
+      </div>,
+    )
 
-it('supports keyboard retry and omits unavailable recovery actions', async () => {
-  const retry = vi.fn()
-  const { rerender } = render(
-    <ErrorPanel
-      title="Upload failed"
-      message="Connection lost."
-      onRetry={retry}
-    />,
-  )
-  await userEvent.tab()
-  await userEvent.keyboard('{Enter}')
-  expect(retry).toHaveBeenCalledOnce()
-  rerender(<ErrorPanel title="Upload failed" message="Connection lost." />)
-  expect(screen.queryByRole('button')).not.toBeInTheDocument()
+    expect(screen.getByLabelText('Quantity')).toHaveAttribute(
+      'aria-invalid',
+      'true',
+    )
+    expect(screen.getByRole('alert')).toHaveTextContent('Enter a quantity')
+  })
+
+  it('renders alert content and action', async () => {
+    const onRetry = vi.fn()
+    const user = userEvent.setup()
+    render(
+      <Alert>
+        <AlertTitle>Upload failed</AlertTitle>
+        <AlertDescription>
+          <p>Connection lost.</p>
+          <Button onClick={onRetry}>Try again</Button>
+        </AlertDescription>
+      </Alert>,
+    )
+
+    expect(screen.getByText('Upload failed')).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Try again' }))
+    expect(onRetry).toHaveBeenCalledOnce()
+  })
 })

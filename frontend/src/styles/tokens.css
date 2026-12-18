@@ -28,6 +28,23 @@
   --radius-control: 8px;
   --duration-control: 150ms;
   --duration-reveal: 300ms;
+
+  /* neobrutalism.dev component tokens mapped to CHOPFRAME palette */
+  --background: #fff8e7;
+  --secondary-background: #ffffff;
+  --foreground: #171717;
+  --main: #ffd43b;
+  --main-foreground: #171717;
+  --border: #171717;
+  --ring: #171717;
+  --overlay: rgba(23, 23, 23, 0.8);
+  --shadow: 4px 4px 0px 0px var(--border);
+  --chart-1: #ffd43b;
+  --chart-2: #ff5a36;
+  --chart-3: #aef359;
+  --chart-4: #8ed8ff;
+  --chart-5: #c4a7ff;
+  --chart-active-dot: #171717;
 }
 
 @media (prefers-reduced-motion: reduce) {

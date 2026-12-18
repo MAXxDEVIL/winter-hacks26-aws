@@ -1,9 +1,19 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { ZodError } from 'zod'
 import { useNavigate } from 'react-router'
-import { BrutalButton } from '../components/ui/BrutalButton'
-import { BrutalCard } from '../components/ui/BrutalCard'
-import { ErrorPanel } from '../components/ui/ErrorPanel'
+import { AlertCircleIcon } from 'lucide-react'
+import { ZodError } from 'zod'
+import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
+import { Button } from '@/components/ui/button'
+import {
+  Card,
+  CardContent,
+  CardDescription,
+  CardHeader,
+  CardTitle,
+} from '@/components/ui/card'
+import { Input } from '@/components/ui/input'
+import { Label } from '@/components/ui/label'
+import { Progress } from '@/components/ui/progress'
 import { isMockApiEnabled } from '../lib/api'
 import { env } from '../lib/env'
 import { runUploadFlow, validateVideoFile } from '../features/upload/uploadFlow'
@@ -29,13 +39,13 @@ export default function UploadPage() {
   const inputRef = useRef<HTMLInputElement>(null)
   const [file, setFile] = useState<File | null>(null)
   const [duration, setDuration] = useState<number | null>(null)
+  const [error, setError] = useState<string | null>(null)
+  const [busy, setBusy] = useState(false)
+  const [progress, setProgress] = useState<UploadProgress | null>(null)
   const previewUrl = useMemo(
     () => (file ? URL.createObjectURL(file) : null),
     [file],
   )
-  const [error, setError] = useState<string | null>(null)
-  const [busy, setBusy] = useState(false)
-  const [progress, setProgress] = useState<UploadProgress | null>(null)
 
   useEffect(
     () => () => {
@@ -81,114 +91,122 @@ export default function UploadPage() {
   }
 
   return (
-    <section className="upload-page">
-      <p className="eyebrow">YOUR FOOTAGE, YOUR RECIPE</p>
-      <h1>Video upload</h1>
-      <p className="intro-copy">
-        Choose a cooking video. We upload it and start recipe extraction.
-      </p>
+    <section className="max-w-4xl space-y-6">
+      <div>
+        <p className="eyebrow">YOUR FOOTAGE, YOUR RECIPE</p>
+        <h1>Video upload</h1>
+        <p className="intro-copy">
+          Choose a cooking video. We upload it and start recipe extraction.
+        </p>
+      </div>
 
       {isMockApiEnabled() && (
-        <p className="mock-note" role="status">
-          Mock mode is on. No real video is analyzed.
-        </p>
+        <Alert>
+          <AlertCircleIcon />
+          <AlertTitle>Mock mode is on</AlertTitle>
+          <AlertDescription>No real video is analyzed.</AlertDescription>
+        </Alert>
       )}
 
-      <BrutalCard className="upload-card">
-        <div className="field">
-          <label htmlFor="video-file">Video file</label>
-          <p id="video-file-hint">
+      <Card>
+        <CardHeader>
+          <CardTitle>Cooking video</CardTitle>
+          <CardDescription>
             MP4 works best. Max {env.VITE_MAX_UPLOAD_MB} MB.
-          </p>
-          <input
-            ref={inputRef}
-            id="video-file"
-            className="brutal-input"
-            type="file"
-            accept="video/*"
-            aria-describedby="video-file-hint"
-            aria-invalid={error ? true : undefined}
-            onChange={(event) => pickFile(event.target.files?.[0] ?? null)}
-            disabled={busy}
-          />
-        </div>
-
-        {file && previewUrl && (
-          <div className="selected-video">
-            <video
-              className="video-preview"
-              controls
-              preload="metadata"
-              src={previewUrl}
-              onLoadedMetadata={(event) =>
-                setDuration(event.currentTarget.duration || null)
-              }
-            >
-              <track kind="captions" />
-            </video>
-            <dl className="file-meta">
-              <div>
-                <dt>File</dt>
-                <dd>{file.name}</dd>
-              </div>
-              <div>
-                <dt>Size</dt>
-                <dd>{formatBytes(file.size)}</dd>
-              </div>
-              <div>
-                <dt>Duration</dt>
-                <dd>
-                  {duration ? `${Math.round(duration)} sec` : 'Loading...'}
-                </dd>
-              </div>
-            </dl>
-          </div>
-        )}
-
-        <div className="upload-actions">
-          {file && (
-            <BrutalButton
-              variant="secondary"
-              onClick={() => {
-                pickFile(null)
-                if (inputRef.current) inputRef.current.value = ''
-              }}
+          </CardDescription>
+        </CardHeader>
+        <CardContent className="space-y-5">
+          <div className="grid gap-2">
+            <Label htmlFor="video-file">Video file</Label>
+            <Input
+              ref={inputRef}
+              id="video-file"
+              type="file"
+              accept="video/*"
+              aria-invalid={error ? true : undefined}
+              onChange={(event) => pickFile(event.target.files?.[0] ?? null)}
               disabled={busy}
-            >
-              Remove video
-            </BrutalButton>
-          )}
-          <BrutalButton onClick={() => void submit()} disabled={!file || busy}>
-            {busy ? 'Uploading...' : 'Generate recipe'}
-          </BrutalButton>
-        </div>
+            />
+          </div>
 
-        <div className="upload-progress" aria-live="polite">
-          <p>{progressLabel(progress)}</p>
-          {progress?.phase === 'uploading' && (
-            <div
-              className="progress-track"
-              role="progressbar"
-              aria-label="Upload progress"
-              aria-valuenow={progress.percent ?? 0}
-              aria-valuemin={0}
-              aria-valuemax={100}
-            >
-              <div
-                className="progress-fill"
-                style={{ width: `${progress.percent ?? 0}%` }}
-              />
+          {file && previewUrl && (
+            <div className="space-y-4">
+              <video
+                className="w-full max-h-[56vh] border-2 border-border bg-black"
+                controls
+                preload="metadata"
+                src={previewUrl}
+                onLoadedMetadata={(event) =>
+                  setDuration(event.currentTarget.duration || null)
+                }
+              >
+                <track kind="captions" />
+              </video>
+              <dl className="grid gap-2 text-sm">
+                <div className="grid grid-cols-[90px_1fr] gap-2">
+                  <dt className="font-heading">File</dt>
+                  <dd className="break-words">{file.name}</dd>
+                </div>
+                <div className="grid grid-cols-[90px_1fr] gap-2">
+                  <dt className="font-heading">Size</dt>
+                  <dd>{formatBytes(file.size)}</dd>
+                </div>
+                <div className="grid grid-cols-[90px_1fr] gap-2">
+                  <dt className="font-heading">Duration</dt>
+                  <dd>
+                    {duration ? `${Math.round(duration)} sec` : 'Loading...'}
+                  </dd>
+                </div>
+              </dl>
             </div>
           )}
-        </div>
-      </BrutalCard>
+
+          <div className="flex flex-col gap-3 sm:flex-row sm:flex-wrap">
+            {file && (
+              <Button
+                variant="neutral"
+                onClick={() => {
+                  pickFile(null)
+                  if (inputRef.current) inputRef.current.value = ''
+                }}
+                disabled={busy}
+              >
+                Remove video
+              </Button>
+            )}
+            <Button onClick={() => void submit()} disabled={!file || busy}>
+              {busy ? 'Uploading...' : 'Generate recipe'}
+            </Button>
+          </div>
+
+          <div className="space-y-2" aria-live="polite">
+            <p className="text-sm font-base">{progressLabel(progress)}</p>
+            {progress?.phase === 'uploading' && (
+              <Progress
+                value={progress.percent ?? 0}
+                aria-label="Upload progress"
+              />
+            )}
+          </div>
+        </CardContent>
+      </Card>
 
       {error && (
-        <ErrorPanel
-          title="Cannot use this file"
-          message={error}
-          onRetry={() => inputRef.current?.click()}
-        />
+        <Alert variant="destructive">
+          <AlertCircleIcon />
+          <AlertTitle>Cannot use this file</AlertTitle>
+          <AlertDescription>
+            <p>{error}</p>
+            <Button
+              variant="neutral"
+              size="sm"
+              className="mt-3"
+              onClick={() => inputRef.current?.click()}
+            >
+              Try again
+            </Button>
+          </AlertDescription>
+        </Alert>
       )}
     </section>
   )

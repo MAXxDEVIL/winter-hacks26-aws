@@ -8,8 +8,8 @@ it('renders an accessible application entry point without claiming video tools a
   expect(
     await screen.findByRole('heading', {
       level: 1,
-      name: /From footage\s*to flavour/,
+      name: /Video to structured recipe/i,
     }),
   ).toBeVisible()
-  expect(screen.getByText(/Video tools are being built/)).toBeVisible()
+  expect(screen.getByRole('link', { name: /Go to upload/i })).toBeVisible()
 })

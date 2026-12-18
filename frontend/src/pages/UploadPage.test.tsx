@@ -54,7 +54,7 @@ describe('UploadPage', () => {
     const file = new File(['nope'], 'notes.txt', { type: 'text/plain' })
     fireEvent.change(input, { target: { files: [file] } })
 
-    expect(screen.getByRole('alert')).toHaveTextContent('Choose a video file.')
+    expect(screen.getByRole('alert')).toHaveTextContent('Cannot use this file')
     expect(runUploadFlow).not.toHaveBeenCalled()
   })
 })
