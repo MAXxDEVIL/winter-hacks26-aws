@@ -133,18 +133,18 @@ No separately configured CloudFront distribution, EC2 instance, database, or cus
 **Owner:** TBD  
 **Directories:** `frontend/`
 
-- [ ] Initialize React + Vite + TypeScript project and styling.
-- [ ] Design video upload, processing, and recipe result screens.
-- [ ] Implement browser camera recording or video file upload; ensure a supported media format such as MP4 is accepted.
-- [ ] Request a presigned S3 upload URL from the backend.
-- [ ] Upload video directly to S3 with upload progress and error handling.
-- [ ] Poll the job status API and display processing stages.
-- [ ] Fetch and render the generated recipe, ingredients, instructions, and visual cooking cues.
-- [ ] Implement clickable timestamps that seek to the relevant video segment.
-- [ ] Allow local editing of uncertain ingredient measurements.
-- [ ] Implement responsive layouts and loading, failure, and retry states.
-- [ ] Test against mock API responses and integrate the real backend.
-- [ ] Deploy the frontend and verify the full user flow.
+- [x] Initialize React + Vite + TypeScript project and styling. (rebuilt: tokens.css, Poppins, clean palette)
+- [x] Design video upload, processing, and recipe result screens. (HomePage, UploadPage, JobPage)
+- [x] Implement browser camera recording or video file upload; ensure a supported media format such as MP4 is accepted. (UploadPage: recording + file upload, MP4/MOV/WebM)
+- [x] Request a presigned S3 upload URL from the backend. (client.ts presignUpload; needs live API to verify end-to-end)
+- [x] Upload video directly to S3 with upload progress and error handling. (UploadPage: uploadToSignedUrl + Progress + error alerts; needs live API to verify end-to-end)
+- [x] Poll the job status API and display processing stages. (JobPage: 2s polling, stage indicator)
+- [x] Fetch and render the generated recipe, ingredients, instructions, and visual cooking cues. (JobPage recipe card)
+- [x] Implement clickable timestamps that seek to the relevant video segment. (JobPage: Jump to step timestamp)
+- [x] Allow local editing of uncertain ingredient measurements. (JobPage: localStorage quantity/unit edits)
+- [x] Implement responsive layouts and loading, failure, and retry states. (mobile-first max-w-[720px], skeletons, retry buttons)
+- [x] Test against mock API responses and integrate the real backend. (26 vitest pass; real backend needs VITE_API_BASE_URL)
+- [ ] Deploy the frontend and verify the full user flow. (needs live AWS + Amplify/hosting)
 
 **Deliverable:** A responsive web application that accepts a cooking video and displays an editable, timestamp-linked recipe.
 

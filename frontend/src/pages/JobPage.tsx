@@ -1,7 +1,16 @@
+/* Job page — processing status + finished recipe with editable ingredients
+   and clickable timestamps that seek the video. */
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { useNavigate, useParams } from 'react-router'
-import { AlertCircleIcon, CheckCircle2Icon, Loader2Icon } from 'lucide-react'
+import {
+  AlertCircleIcon,
+  CheckCircle2Icon,
+  Loader2Icon,
+  Play,
+  Clock,
+  Leaf,
+} from 'lucide-react'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import {
@@ -17,8 +26,7 @@ import type { JobStage, JobStatus } from '../lib/api'
 import { patchHistory, getHistory } from '../lib/storage/history'
 import type { HistoryRecord } from '../lib/storage/history'
 
-type IngredientEdit = { quantity: string; unit: string }
-type IngredientEdits = Record<string, IngredientEdit>
+type IngredientEdits = Record<string, { quantity: string; unit: string }>
 
 function editsKey(jobId: string) {
   return `chopframe:ingredient-edits:${jobId}`
@@ -52,10 +60,10 @@ type UiStage =
 
 const STAGES: { key: UiStage; label: string }[] = [
   { key: 'upload', label: 'Uploading' },
-  { key: 'transcription', label: 'Transcription' },
-  { key: 'video_analysis', label: 'Video analysis' },
-  { key: 'recipe_generation', label: 'Recipe generation' },
-  { key: 'completed', label: 'Completed / Failed' },
+  { key: 'transcription', label: 'Transcribing speech' },
+  { key: 'video_analysis', label: 'Watching the video' },
+  { key: 'recipe_generation', label: 'Writing the recipe' },
+  { key: 'completed', label: 'Done' },
 ]
 
 function stageFor(status: JobStatus, stage: JobStage | null): UiStage {
@@ -159,7 +167,6 @@ export default function JobPage() {
     return 'Could not read the job or recipe. Please retry.'
   }, [historyQuery.error, jobQuery.error, recipeQuery.error])
 
-  const remaining = historyQuery.data?.remainingUploads
   const history: HistoryRecord | null = historyQuery.data ?? null
 
   function downloadRecipe() {
@@ -208,19 +215,22 @@ export default function JobPage() {
     void video.play().catch(() => {})
   }
 
+  function formatTime(totalSeconds: number): string {
+    const s = Math.max(0, Math.floor(totalSeconds))
+    const m = Math.floor(s / 60)
+    const r = s % 60
+    return `${m}:${String(r).padStart(2, '0')}`
+  }
+
   return (
-    <section className="max-w-[900px] space-y-6">
-      <div>
-        <p className="eyebrow">KITCHEN ORDER TICKET</p>
-        <h1>{recipeQuery.data?.title ?? history?.title ?? 'Recipe job'}</h1>
-        <p className="intro-copy break-all">
-          Job <strong>{jobId}</strong>
+    <section className="max-w-[720px] w-full space-y-5 px-4 sm:px-6 lg:px-8">
+      <div className="space-y-2">
+        <p className="text-sm font-semibold text-forest tracking-wide uppercase">
+          Job {jobId.slice(0, 8)}
         </p>
-        {typeof remaining === 'number' && (
-          <p className="text-sm font-base">
-            Daily uploads remaining after this upload: {remaining}
-          </p>
-        )}
+        <h1 className="text-2xl md:text-3xl font-bold leading-snug">
+          {recipeQuery.data?.title ?? history?.title ?? 'Recipe job'}
+        </h1>
       </div>
 
       {errorMessage && (
@@ -234,74 +244,86 @@ export default function JobPage() {
                 historyQuery.error
                   ? historyQuery
                   : jobQuery.error
-                    ? jobQuery
-                    : recipeQuery
+                  ? jobQuery
+                  : recipeQuery
               ).refetch()
             }
           >
-            Retry
+            Try again
           </Button>
         </Alert>
       )}
 
-      <Card>
+      <Card className="shadow-soft">
         <CardHeader>
           <CardTitle>Status</CardTitle>
-          <CardDescription>
+          <CardDescription className="text-sm">
             {job?.message ??
               (job
                 ? expired
-                  ? 'Expired'
+                  ? 'This job has expired.'
                   : labelFor(uiStage)
                 : historyQuery.isLoading || jobQuery.isLoading
-                  ? 'Loading job status...'
-                  : 'Waiting for status.')}
+                ? 'Loading job status…'
+                : 'Waiting for status.')}
           </CardDescription>
         </CardHeader>
         <CardContent className="space-y-4">
           <div className="space-y-2">
             {STAGES.map((s, i) => {
               const current = stageIndex(uiStage)
-              const isDone = failed
-                ? i < STAGES.findIndex((s) => s.key === job?.stage)
-                : i < current || (uiStage === 'completed' && i <= 4)
+              const isDone =
+                i < current ||
+                (uiStage === 'completed' && i <= 4) ||
+                (failed && i < STAGES.findIndex((st) => st.key === job?.stage))
               const isCurrent = !!job && i === current
               return (
                 <div
                   key={s.key}
-                  className="flex items-center gap-3 text-sm font-base"
+                  className="flex items-center gap-3"
                 >
                   <span
-                    className={`inline-flex size-6 items-center justify-center border-2 border-border ${isDone || isCurrent ? 'bg-main text-main-foreground' : 'bg-secondary-background'}`}
+                    className={`inline-flex size-9 items-center justify-center radius-pill border-2 border-[var(--color-border)] ${
+                      isDone || isCurrent
+                        ? 'bg-forest text-white border-forest'
+                        : 'bg-surface'
+                    }`}
                   >
                     {isDone && !isCurrent ? (
                       <CheckCircle2Icon className="size-4" />
                     ) : isCurrent && !done && !failed ? (
-                      <Loader2Icon className="size-4 animate-spin motion-reduce:animate-none" />
+                      <Loader2Icon className="size-4 animate-spin" />
                     ) : (
-                      <span>{i + 1}</span>
+                      <span className="font-semibold">{i + 1}</span>
                     )}
                   </span>
-                  <span className={isCurrent ? 'font-heading' : ''}>
-                    {s.key === 'completed' && failed
-                      ? expired
-                        ? 'Expired'
-                        : 'Failed'
-                      : s.label}
-                  </span>
-                  {isCurrent && (
-                    <span className="text-foreground/70">
-                      ({expired ? 'Expired' : labelFor(uiStage)})
+                  <div className="flex-1 min-w-0">
+                    <span
+                      className={cn(
+                        'block text-sm font-semibold text-ink',
+                        isCurrent ? 'text-forest' : 'text-muted',
+                      )}
+                    >
+                      {s.key === 'completed' && failed
+                        ? expired
+                          ? 'Expired'
+                          : 'Failed'
+                        : s.label}
                     </span>
-                  )}
+                    {isCurrent && (
+                      <span className="text-xs text-muted">
+                        ({expired ? 'Expired' : labelFor(uiStage)})
+                      </span>
+                    )}
+                  </div>
                 </div>
               )
             })}
           </div>
 
           {jobQuery.isFetching && !done && !failed && (
-            <p className="text-sm text-foreground/70" aria-live="polite">
-              Checking status...
+            <p className="text-xs text-muted" aria-live="polite">
+              Checking status…
             </p>
           )}
         </CardContent>
@@ -316,197 +338,261 @@ export default function JobPage() {
           <AlertDescription>
             {job?.message ?? 'The job failed.'} You can upload another video.
           </AlertDescription>
+          <div className="mt-3">
+            <Button onClick={() => navigate('/upload')}>
+              Upload another video
+            </Button>
+          </div>
         </Alert>
       )}
 
       {recipeQuery.isLoading && done && (
-        <Card>
-          <CardContent className="py-6">
-            <p className="font-base">Loading recipe...</p>
+        <Card className="shadow-soft">
+          <CardContent className="py-8 text-center">
+            <Loader2Icon className="size-8 text-forest mx-auto animate-spin mb-3" />
+            <p className="text-muted text-sm">Loading recipe…</p>
           </CardContent>
         </Card>
       )}
 
       {done && recipeQuery.data && (
-        <Card>
-          <CardHeader>
-            <CardTitle>{recipeQuery.data.title}</CardTitle>
-            {recipeQuery.data.summary && (
-              <CardDescription>{recipeQuery.data.summary}</CardDescription>
-            )}
-          </CardHeader>
-          <CardContent className="space-y-6">
-            {recipeQuery.data.warnings.length > 0 && (
-              <Alert>
-                <AlertCircleIcon />
-                <AlertTitle>Notes</AlertTitle>
-                <AlertDescription>
-                  <ul className="list-disc pl-5">
-                    {recipeQuery.data.warnings.map((w, i) => (
-                      <li key={i}>{w}</li>
-                    ))}
-                  </ul>
-                </AlertDescription>
-              </Alert>
-            )}
+        <>
+          <Card className="shadow-soft">
+            <CardHeader>
+              <CardTitle>{recipeQuery.data.title}</CardTitle>
+              {recipeQuery.data.summary && (
+                <CardDescription className="text-sm text-muted leading-relaxed">
+                  {recipeQuery.data.summary}
+                </CardDescription>
+              )}
+            </CardHeader>
+            <CardContent className="space-y-5">
+              {recipeQuery.data.warnings.length > 0 && (
+                <Alert>
+                  <AlertCircleIcon />
+                  <AlertTitle>Notes</AlertTitle>
+                  <AlertDescription>
+                    <ul className="list-disc pl-4 space-y-1 text-sm">
+                      {recipeQuery.data.warnings.map((w, i) => (
+                        <li key={i}>{w}</li>
+                      ))}
+                    </ul>
+                  </AlertDescription>
+                </Alert>
+              )}
 
-            {recipeQuery.data.playbackUrl && (
-              <div className="space-y-2">
-                <h2 className="text-xl">Video</h2>
-                <video
-                  ref={videoRef}
-                  controls
-                  playsInline
-                  preload="metadata"
-                  src={recipeQuery.data.playbackUrl}
-                  onError={(event) =>
-                    setFailedPlayback(event.currentTarget.src)
-                  }
-                  className="w-full border-2 border-border bg-black shadow-shadow"
-                >
-                  <track kind="captions" />
-                </video>
-                {failedPlayback === recipeQuery.data.playbackUrl && (
-                  <div role="alert">
-                    Video unavailable. The playback link may have expired.
-                    <Button
-                      disabled={recipeQuery.isFetching}
-                      onClick={async () => {
-                        const result = await recipeQuery.refetch()
-                        if (result.isSuccess) {
-                          setFailedPlayback(null)
-                          videoRef.current?.load()
-                        }
-                      }}
-                    >
-                      Refresh video link
-                    </Button>
+              {recipeQuery.data.playbackUrl && (
+                <div className="space-y-3">
+                  <div className="flex items-center gap-2">
+                    <Play className="size-5 text-forest" />
+                    <h2 className="text-lg font-bold">Video</h2>
                   </div>
-                )}
-                <p className="text-sm text-foreground/70">
-                  Use step timestamps to jump to moments.
-                </p>
-              </div>
-            )}
-
-            <div>
-              <h2 className="text-xl mb-3">Ingredients</h2>
-              <ul className="space-y-2">
-                {recipeQuery.data.ingredients.map((ing, i) => {
-                  const edit = edits[String(i)]
-                  const quantity =
-                    edit?.quantity ??
-                    (ing.quantity === null ? '' : String(ing.quantity))
-                  const unit = edit?.unit ?? ing.unit ?? ''
-                  const uncertain = ing.measurementStatus !== 'stated'
-                  const edited =
-                    !!edit && (edit.quantity !== '' || edit.unit !== '')
-                  return (
-                    <li
-                      key={i}
-                      className="border-2 border-border bg-secondary-background p-3 shadow-shadow"
+                  <div className="relative w-full aspect-video bg-black radius-lg overflow-hidden shadow-card">
+                    <video
+                      ref={videoRef}
+                      controls
+                      playsInline
+                      preload="metadata"
+                      src={recipeQuery.data.playbackUrl}
+                      onError={(event) =>
+                        setFailedPlayback(event.currentTarget.src)
+                      }
+                      className="w-full h-full object-cover"
                     >
-                      <div className="font-heading">{ing.name}</div>
-                      <div className="text-sm">
-                        {[quantity, unit].filter((v) => v !== '').join(' ') ||
-                          'Amount unknown'}
-                        {' · '}
-                        <span className="uppercase">
-                          {ing.measurementStatus}
-                        </span>
-                        {edited ? ' · edited locally' : ''}
-                      </div>
-                      {ing.originalText && (
-                        <div className="text-sm text-foreground/70">
-                          “{ing.originalText}”
-                        </div>
-                      )}
-                      {uncertain && (
-                        <div className="mt-3 grid gap-2 sm:grid-cols-2">
-                          <label className="text-sm">
-                            <span className="mb-1 block font-base">
-                              Quantity
-                            </span>
-                            <Input
-                              value={quantity}
-                              onChange={(e) =>
-                                updateEdit(i, 'quantity', e.target.value)
+                      <track kind="captions" />
+                    </video>
+                    {failedPlayback === recipeQuery.data.playbackUrl && (
+                      <div className="absolute inset-0 flex items-center justify-center bg-black/80 radius-lg">
+                        <div className="text-center text-white">
+                          <p>Video unavailable. The playback link may have expired.</p>
+                          <Button
+                            disabled={recipeQuery.isFetching}
+                            onClick={async () => {
+                              const result = await recipeQuery.refetch()
+                              if (result.isSuccess) {
+                                setFailedPlayback(null)
+                                videoRef.current?.load()
                               }
-                              inputMode="decimal"
-                              placeholder="Quantity"
-                              aria-label={`${ing.name} quantity`}
-                            />
-                          </label>
-                          <label className="text-sm">
-                            <span className="mb-1 block font-base">Unit</span>
-                            <Input
-                              value={unit}
-                              onChange={(e) =>
-                                updateEdit(i, 'unit', e.target.value)
-                              }
-                              placeholder="Unit"
-                              aria-label={`${ing.name} unit`}
-                            />
-                          </label>
-                        </div>
-                      )}
-                    </li>
-                  )
-                })}
-              </ul>
-            </div>
-
-            <div>
-              <h2 className="text-xl mb-3">Steps</h2>
-              <ol className="space-y-3">
-                {recipeQuery.data.steps.map((step) => (
-                  <li
-                    key={step.stepNumber}
-                    className="border-2 border-border bg-secondary-background p-3 shadow-shadow"
-                  >
-                    <div className="font-heading">Step {step.stepNumber}</div>
-                    <p className="mt-1">{step.instruction}</p>
-                    <div className="mt-2 text-sm text-foreground/70">
-                      {typeof step.timestampSeconds === 'number' ? (
-                        recipeQuery.data.playbackUrl ? (
-                          <button
-                            type="button"
-                            className="underline underline-offset-4 font-base min-h-11 sm:min-h-0"
-                            onClick={() =>
-                              seekTo(step.timestampSeconds as number)
-                            }
+                            }}
+                            className="mt-3 radius-lg bg-forest text-white px-4 py-2"
                           >
-                            Jump to {formatTime(step.timestampSeconds)}
-                          </button>
-                        ) : (
-                          <span>
-                            Timestamp: {formatTime(step.timestampSeconds)}{' '}
-                            (video unavailable)
-                          </span>
-                        )
-                      ) : (
-                        <span>Timestamp: not available</span>
-                      )}
-                      {step.visualCue ? ` · Cue: ${step.visualCue}` : ''}
-                    </div>
-                  </li>
-                ))}
-              </ol>
-            </div>
+                            Refresh video link
+                          </Button>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                  <p className="text-xs text-muted text-center">
+                    Tap a step timestamp below to jump to that moment.
+                  </p>
+                </div>
+              )}
 
-            <div className="flex flex-col gap-3 sm:flex-row">
-              <Button onClick={downloadRecipe}>Download recipe JSON</Button>
-              <Button variant="neutral" onClick={() => navigate('/upload')}>
-                Upload another
-              </Button>
-            </div>
-          </CardContent>
-        </Card>
+              <div>
+                <div className="flex items-center gap-2 mb-3">
+                  <Leaf className="size-5 text-forest" />
+                  <h2 className="text-lg font-bold">Ingredients</h2>
+                </div>
+                <ul className="space-y-2">
+                  {recipeQuery.data.ingredients.map((ing, i) => {
+                    const edit = edits[String(i)]
+                    const quantity =
+                      edit?.quantity ??
+                      (ing.quantity === null ? '' : String(ing.quantity))
+                    const unit = edit?.unit ?? ing.unit ?? ''
+                    const uncertain = ing.measurementStatus !== 'stated'
+                    const edited =
+                      !!edit && (edit.quantity !== '' || edit.unit !== '')
+                    return (
+                      <li
+                        key={i}
+                        className="border border-[var(--color-border)] bg-[var(--color-surface)] p-4 shadow-card radius-lg"
+                      >
+                        <div className="flex items-start gap-3">
+                          <div className="flex-shrink-0 w-10 h-10 radius-lg bg-forest/10 flex items-center justify-center text-forest font-semibold text-sm">
+                            {ing.name.charAt(0).toUpperCase()}
+                          </div>
+                          <div className="flex-1 min-w-0">
+                            <div className="font-semibold text-ink">
+                              {ing.name}
+                            </div>
+                            <div className="text-sm text-muted mt-0.5">
+                              {[quantity, unit]
+                                .filter((v) => v !== '')
+                                .join(' ') || 'Amount unknown'}
+                              {' · '}
+                              <span className={`text-xs font-semibold uppercase ${uncertain ? 'text-terracotta' : 'text-forest'}`}>
+                                {ing.measurementStatus}
+                              </span>
+                              {edited ? ' · edited locally' : ''}
+                            </div>
+                            {ing.originalText && (
+                              <div className="text-sm text-muted mt-1 italic">
+                                “{ing.originalText}”
+                              </div>
+                            )}
+                          </div>
+                        </div>
+                        {uncertain && (
+                          <div className="mt-4 grid gap-3 sm:grid-cols-2">
+                            <div>
+                              <label className="block text-xs font-semibold text-muted mb-1">
+                                Quantity
+                              </label>
+                              <Input
+                                value={quantity}
+                                onChange={(e) =>
+                                  updateEdit(i, 'quantity', e.target.value)
+                                }
+                                inputMode="decimal"
+                                placeholder="Quantity"
+                                aria-label={`${ing.name} quantity`}
+                                className="radius-md"
+                              />
+                            </div>
+                            <div>
+                              <label className="block text-xs font-semibold text-muted mb-1">
+                                Unit
+                              </label>
+                              <Input
+                                value={unit}
+                                onChange={(e) =>
+                                  updateEdit(i, 'unit', e.target.value)
+                                }
+                                placeholder="Unit"
+                                aria-label={`${ing.name} unit`}
+                                className="radius-md"
+                              />
+                            </div>
+                          </div>
+                        )}
+                      </li>
+                    )
+                  })}
+                </ul>
+              </div>
+
+              <div>
+                <div className="flex items-center gap-2 mb-3">
+                  <Clock className="size-5 text-forest" />
+                  <h2 className="text-lg font-bold">Steps</h2>
+                </div>
+                <ol className="space-y-3">
+                  {recipeQuery.data.steps.map((step) => (
+                    <li
+                      key={step.stepNumber}
+                      className="border border-[var(--color-border)] bg-[var(--color-surface)] p-4 shadow-card radius-lg"
+                    >
+                      <div className="flex items-start gap-3">
+                        <div className="flex-shrink-0 w-10 h-10 radius-pill bg-forest text-white flex items-center justify-center text-sm font-bold">
+                          {step.stepNumber}
+                        </div>
+                        <div className="flex-1 min-w-0">
+                          <p className="text-ink leading-relaxed">
+                            {step.instruction}
+                          </p>
+                          <div className="mt-2 flex items-start gap-2 text-xs text-muted">
+                            {typeof step.timestampSeconds === 'number' ? (
+                              recipeQuery.data.playbackUrl ? (
+                                <button
+                                  type="button"
+                                  className="flex items-center gap-1 underline underline-offset-2 text-forest font-semibold hover:underline"
+                                  onClick={() =>
+                                    seekTo(step.timestampSeconds as number)
+                                  }
+                                >
+                                  <Play className="size-3.5" />
+                                  Jump to {formatTime(
+                                    step.timestampSeconds as number,
+                                  )}
+                                </button>
+                              ) : (
+                                <span>
+                                  Timestamp: {formatTime(
+                                    step.timestampSeconds,
+                                  )} (video unavailable)
+                                </span>
+                              )
+                            ) : (
+                              <span>Timestamp: not available</span>
+                            )}
+                            {step.visualCue && (
+                              <>
+                                <span className="w-px bg-[var(--color-border)] h-3 mx-1.5" />
+                                <span>Cue: {step.visualCue}</span>
+                              </>
+                            )}
+                          </div>
+                        </div>
+                      </div>
+                    </li>
+                  ))}
+                </ol>
+              </div>
+
+              <div className="flex flex-col sm:flex-row gap-3 pt-4 border-t border-[var(--color-border)]">
+                <Button
+                  onClick={downloadRecipe}
+                  className="flex-1"
+                >
+                  Download recipe
+                </Button>
+                <Button
+                  variant="outline"
+                  onClick={() => navigate('/upload')}
+                  className="flex-1"
+                >
+                  Upload another
+                </Button>
+              </div>
+            </CardContent>
+          </Card>
+        </>
       )}
 
-      {!recipeQuery.data && (
+      {!recipeQuery.data && !done && !failed && (
         <div>
-          <Button variant="neutral" onClick={() => navigate('/upload')}>
+          <Button variant="outline" onClick={() => navigate('/upload')}>
             Back to upload
           </Button>
         </div>
@@ -515,9 +601,6 @@ export default function JobPage() {
   )
 }
 
-function formatTime(totalSeconds: number): string {
-  const s = Math.max(0, Math.floor(totalSeconds))
-  const m = Math.floor(s / 60)
-  const r = s % 60
-  return `${m}:${String(r).padStart(2, '0')}`
+function cn(...classes: (string | boolean | undefined | null)[]): string {
+  return classes.filter(Boolean).join(' ')
 }

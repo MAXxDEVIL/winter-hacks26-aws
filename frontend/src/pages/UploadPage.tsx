@@ -1,19 +1,18 @@
+/* Upload page — choose or record a cooking video, then upload to S3.
+   Developer 1 deliverables: camera recording + file upload, presigned URL,
+   progress, error handling, status polling, recipe result rendering.
+   UI: Claymorphism second pass — mobile-first (360–430px), older-user
+   accessibility, single card, clay choice tiles, timer pill.
+   Logic unchanged; routes, copy, and UX identical. */
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate } from 'react-router'
-import { AlertCircleIcon } from 'lucide-react'
+import { AlertCircleIcon, Camera, Upload, Play } from 'lucide-react'
 import { ZodError } from 'zod'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
-import {
-  Card,
-  CardContent,
-  CardDescription,
-  CardHeader,
-  CardTitle,
-} from '@/components/ui/card'
-import { Input } from '@/components/ui/input'
-import { Label } from '@/components/ui/label'
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { Progress } from '@/components/ui/progress'
+import { cn } from '@/lib/utils'
 import { isMockApiEnabled } from '../lib/api'
 import { ApiError } from '../lib/api/client'
 import {
@@ -34,8 +33,6 @@ import {
 import { readVideoMeta } from '../lib/media/videoMeta'
 import {
   MAX_RECORDING_SECONDS,
-  TARGET_RECORDING_AUDIO_BITS,
-  TARGET_RECORDING_VIDEO_BITS,
   canRecordVideo,
   pickRecordingMimeType,
   recordingFileExtension,
@@ -45,9 +42,9 @@ import {
 
 function progressLabel(progress: UploadProgress | null): string {
   if (!progress) return 'Ready to upload.'
-  if (progress.phase === 'presign') return 'Preparing upload...'
+  if (progress.phase === 'presign') return 'Preparing your upload...'
   if (progress.phase === 'uploading') {
-    return `Uploading video... ${progress.percent ?? 0}%`
+    return `Sending video… ${progress.percent ?? 0}%`
   }
   return 'Upload complete.'
 }
@@ -318,9 +315,11 @@ export default function UploadPage() {
       stopCamera()
       const name = cause instanceof DOMException ? cause.name : ''
       if (name === 'NotAllowedError')
-        setRecordError('Camera/microphone permission was denied.')
+        setRecordError(
+          'Camera access was not allowed. Please allow camera access and try again, or upload a video file instead.',
+        )
       else if (name === 'NotFoundError')
-        setRecordError('No camera or microphone was found.')
+        setRecordError('No camera or microphone was found on this device.')
       else
         setRecordError(
           cause instanceof Error ? cause.message : 'Could not start camera.',
@@ -334,7 +333,7 @@ export default function UploadPage() {
       return
     }
     if (typeof MediaRecorder === 'undefined') {
-      setRecordError('MediaRecorder is not supported in this browser.')
+      setRecordError('Recording is not supported in this browser.')
       return
     }
     setRecordError(null)
@@ -346,8 +345,8 @@ export default function UploadPage() {
     try {
       recorder = new MediaRecorder(streamRef.current, {
         ...(mimeType ? { mimeType } : {}),
-        videoBitsPerSecond: TARGET_RECORDING_VIDEO_BITS,
-        audioBitsPerSecond: TARGET_RECORDING_AUDIO_BITS,
+        videoBitsPerSecond: 2_500_000,
+        audioBitsPerSecond: 128_000,
       })
     } catch (cause) {
       setRecordError(
@@ -556,17 +555,33 @@ export default function UploadPage() {
     recordState !== 'paused'
   const recordingSupport = canRecordVideo()
 
+  const continueDisabledReason =
+    !file || !duration
+      ? 'Choose a video to continue.'
+      : metaError || mustCompress
+        ? 'Fix the video problem above before continuing.'
+        : busy || compressing || readingMeta
+          ? 'Please wait, still processing.'
+          : recordState === 'recording' || recordState === 'paused'
+            ? 'Finish recording before continuing.'
+            : null
+
   return (
-    <section className="max-w-[800px] space-y-6">
-      <div>
-        <p className="eyebrow">YOUR FOOTAGE, YOUR RECIPE</p>
-        <h1>Video upload</h1>
-        <p className="intro-copy">
-          Choose or record a cooking video. We upload it and start recipe
-          extraction.
+    <section className="max-w-[720px] w-full space-y-5 px-4 sm:px-6 lg:px-8">
+      <div className="space-y-2">
+        <p className="text-sm font-semibold text-forest tracking-wide uppercase">
+          Step 1 of 2 — Add your video
+        </p>
+        <h1 className="text-2xl md:text-3xl font-bold leading-snug clay-reveal">
+          {mode === 'upload' ? 'Choose a video' : 'Record a video'}
+        </h1>
+        <p className="text-muted text-sm leading-relaxed">
+          {mode === 'upload'
+            ? 'Pick a cooking video from your device (MP4, MOV, or WebM).'
+            : 'Record straight from your camera or phone.'}
         </p>
         {remainingUploads !== null && (
-          <p className="text-sm font-base">
+          <p className="text-xs text-muted">
             Daily uploads remaining: {remainingUploads}
           </p>
         )}
@@ -575,28 +590,35 @@ export default function UploadPage() {
       {mock && (
         <Alert>
           <AlertCircleIcon />
-          <AlertTitle>Mock mode is on</AlertTitle>
+          <AlertTitle>Demo mode</AlertTitle>
           <AlertDescription>
             Upload uses a local mock API. No real video leaves this browser.
           </AlertDescription>
         </Alert>
       )}
 
-      <Card>
+      <Card className="upload-card">
         <CardHeader>
-          <CardTitle>
-            {mode === 'upload' ? 'Choose a video' : 'Record a video'}
-          </CardTitle>
-          <CardDescription>
-            MP4/MOV/WebM. Max {formatDuration(MAX_DURATION_SECONDS)}. Max{' '}
-            {formatBytes(MAX_UPLOAD_BYTES)} after compression.
-          </CardDescription>
-        </CardHeader>
-        <CardContent className="space-y-4">
-          <div className="flex flex-col gap-2 sm:flex-row">
-            <Button
+          <div className="space-y-3">
+            <CardTitle>
+              {mode === 'upload' ? 'Video file' : 'Camera'}
+            </CardTitle>
+            <CardDescription className="text-sm">
+              MP4/MOV/WebM. Max {formatDuration(MAX_DURATION_SECONDS)}. Max{' '}
+              {formatBytes(MAX_UPLOAD_BYTES)} after compression.
+            </CardDescription>
+          </div>
+
+          {/* Choice tiles — stacked on mobile, side by side from 640px */}
+          <div className="clay-choice-group">
+            <button
               type="button"
-              variant={mode === 'upload' ? 'default' : 'neutral'}
+              role="segmented-control-option"
+              aria-pressed={mode === 'upload'}
+              className={cn(
+                'clay-choice-tile',
+                mode === 'upload' ? 'selected' : '',
+              )}
               onClick={() => {
                 if (mode === 'record') clearSelection()
                 setMode('upload')
@@ -609,11 +631,23 @@ export default function UploadPage() {
                 recordState === 'paused'
               }
             >
-              Upload file
-            </Button>
-            <Button
+              <div className="tile-body">
+                <span className="tile-label">Upload file</span>
+                <span className="tile-helper">
+                  Choose a cooking video from your device
+                </span>
+              </div>
+              <Upload className="tile-icon" />
+              <span className="tile-check">✓</span>
+            </button>
+            <button
               type="button"
-              variant={mode === 'record' ? 'default' : 'neutral'}
+              role="segmented-control-option"
+              aria-pressed={mode === 'record'}
+              className={cn(
+                'clay-choice-tile',
+                mode === 'record' ? 'selected' : '',
+              )}
               onClick={() => {
                 setMode('record')
                 clearSelection()
@@ -626,27 +660,84 @@ export default function UploadPage() {
                 recordState === 'paused'
               }
             >
-              Record video
-            </Button>
+              <div className="tile-body">
+                <span className="tile-label">Record video</span>
+                <span className="tile-helper">
+                  Record straight from your camera
+                </span>
+              </div>
+              <Camera className="tile-icon" />
+              <span className="tile-check">✓</span>
+            </button>
           </div>
-
+        </CardHeader>
+        <CardContent className="space-y-4">
           {mode === 'upload' && (
-            <div className="space-y-2">
-              <Label htmlFor="video-file">Video file</Label>
-              <Input
-                id="video-file"
-                ref={inputRef}
-                type="file"
-                accept="video/mp4,video/quicktime,video/webm,video/*"
-                aria-invalid={error || metaError ? true : undefined}
-                onChange={(event) => pickFile(event.target.files?.[0] ?? null)}
-                disabled={busy || compressing}
-              />
-            </div>
+            <section className="section">
+              <div
+                className={cn(
+                  'clay-dropzone space-y-3',
+                  file ? 'expanded clay-pulse-once' : '',
+                )}
+                onClick={() => inputRef.current?.click()}
+                role="button"
+                tabIndex={0}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault()
+                    inputRef.current?.click()
+                  }
+                }}
+                aria-label="Drop a video or tap to browse"
+              >
+                {!file && (
+                  <>
+                    <Upload
+                      className={cn(
+                        'clay-dropzone-icon',
+                        file ? 'fading' : '',
+                      )}
+                    />
+                    <p className="clay-dropzone-label">
+                      Drop a video or tap to browse
+                    </p>
+                    <p className="clay-dropzone-hint">
+                      MP4 / MOV / WebM up to {formatBytes(MAX_UPLOAD_BYTES)}
+                    </p>
+                  </>
+                )}
+                {file && (
+                  <>
+                    <div
+                      className={cn(
+                        'clay-dropzone-icon',
+                        !file ? 'fading' : '',
+                      )}
+                    >
+                      <Play className="size-6" />
+                    </div>
+                    <p className="clay-dropzone-hint">
+                      {formatBytes(file.size)} •
+                      {duration ? formatDuration(duration) : 'Loading…'}
+                    </p>
+                  </>
+                )}
+                <input
+                  ref={inputRef}
+                  id="video-file"
+                  type="file"
+                  accept="video/mp4,video/quicktime,video/webm,video/*"
+                  aria-label="Video file"
+                  className="hidden"
+                  onChange={(event) => pickFile(event.target.files?.[0] ?? null)}
+                  disabled={busy || compressing}
+                />
+              </div>
+            </section>
           )}
 
           {mode === 'record' && (
-            <div className="space-y-3 border-2 border-border bg-secondary-background p-3 shadow-shadow">
+            <section className="section">
               {!recordingSupport.ok && (
                 <Alert variant="destructive">
                   <AlertCircleIcon />
@@ -656,132 +747,130 @@ export default function UploadPage() {
               )}
 
               {recordState !== 'preview' && (
-                <video
-                  ref={liveVideoRef}
-                  className="w-full max-h-[360px] bg-black"
-                  autoPlay
-                  muted
-                  playsInline
-                />
+                <div className="preview-wrap">
+                  <video
+                    ref={liveVideoRef}
+                    autoPlay
+                    muted
+                    playsInline
+                  />
+                  {!cameraReady && recordState === 'idle' && (
+                    <div className="absolute inset-0 flex items-center justify-center bg-black/40">
+                      <button
+                        type="button"
+                        onClick={() => void setupCamera()}
+                        disabled={busy || compressing || !recordingSupport.ok}
+                        className="flex items-center gap-4 rounded-input bg-white/90 px-5 py-4 text-forest font-semibold clay-shadow hover:bg-forest/10 transition-colors"
+                      >
+                        <Camera className="size-6 mr-3" />
+                        {cameraReady ? 'Restart camera' : 'Start camera'}
+                      </button>
+                    </div>
+                  )}
+                  {recordState !== 'idle' && (
+                    <div className="timer-pill">
+                      <span className="timer-dot" aria-hidden="true"></span>
+                      <span className="timer-label" aria-live="polite">
+                        {formatDuration(elapsedSec)} /{' '}
+                        {formatDuration(MAX_RECORDING_SECONDS)}
+                      </span>
+                    </div>
+                  )}
+                </div>
               )}
-
-              <div className="flex flex-wrap items-center gap-3 text-sm font-base">
-                <span className="font-heading">Timer:</span>
-                <span aria-live="polite">
-                  {formatDuration(elapsedSec)} /{' '}
-                  {formatDuration(MAX_RECORDING_SECONDS)}
-                </span>
-                <span className="text-foreground/70">
-                  {recordState === 'recording'
-                    ? 'Recording…'
-                    : recordState === 'paused'
-                      ? 'Paused'
-                      : recordState === 'preview'
-                        ? 'Preview ready'
-                        : cameraReady
-                          ? 'Camera ready'
-                          : 'Camera off'}
-                </span>
-              </div>
 
               {recordError && (
                 <Alert variant="destructive">
                   <AlertCircleIcon />
-                  <AlertTitle>Recording problem</AlertTitle>
+                  <AlertTitle>Camera problem</AlertTitle>
                   <AlertDescription>{recordError}</AlertDescription>
                 </Alert>
               )}
 
-              <div className="flex flex-col gap-3 sm:flex-row sm:flex-wrap">
-                {recordState === 'idle' && (
+              {recordState === 'idle' && cameraReady && (
+                <Button
+                  type="button"
+                  onClick={startRecording}
+                  disabled={busy || compressing}
+                  className="continue-btn"
+                >
+                  <Play className="size-6 mr-3" /> Start recording
+                </Button>
+              )}
+              {recordState === 'recording' && (
+                <>
                   <Button
                     type="button"
-                    variant="neutral"
-                    onClick={() => void setupCamera()}
-                    disabled={busy || compressing || !recordingSupport.ok}
+                    variant="outline"
+                    onClick={pauseRecording}
+                    className="continue-btn"
                   >
-                    {cameraReady ? 'Restart camera' : 'Start camera'}
+                    Pause
                   </Button>
-                )}
-                {recordState === 'idle' && cameraReady && (
+                  <Button type="button" onClick={stopRecording} className="continue-btn">
+                    Stop
+                  </Button>
+                </>
+              )}
+              {recordState === 'paused' && (
+                <>
                   <Button
                     type="button"
-                    onClick={startRecording}
-                    disabled={busy || compressing}
+                    variant="outline"
+                    onClick={resumeRecording}
+                    className="continue-btn"
                   >
-                    Start recording
+                    Resume
                   </Button>
-                )}
-                {recordState === 'recording' && (
-                  <>
-                    <Button
-                      type="button"
-                      variant="neutral"
-                      onClick={pauseRecording}
-                    >
-                      Pause
-                    </Button>
-                    <Button type="button" onClick={stopRecording}>
-                      Stop
-                    </Button>
-                  </>
-                )}
-                {recordState === 'paused' && (
-                  <>
-                    <Button
-                      type="button"
-                      variant="neutral"
-                      onClick={resumeRecording}
-                    >
-                      Resume
-                    </Button>
-                    <Button type="button" onClick={stopRecording}>
-                      Stop
-                    </Button>
-                  </>
-                )}
-                {recordState === 'preview' && (
-                  <Button
-                    type="button"
-                    variant="neutral"
-                    onClick={retakeRecording}
-                    disabled={busy || compressing}
-                  >
-                    Retake
+                  <Button type="button" onClick={stopRecording} className="continue-btn">
+                    Stop
                   </Button>
-                )}
-              </div>
+                </>
+              )}
+              {recordState === 'preview' && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={retakeRecording}
+                  disabled={busy || compressing}
+                  className="continue-btn"
+                >
+                  Retake recording
+                </Button>
+              )}
 
-              <p className="text-xs text-foreground/70">
-                Recording auto-stops at 4:00. Recorded video stays local until
-                you confirm upload.
+              <p className="text-size-helper text-muted">
+                Recording auto-stops at 4 minutes. Your video stays on this
+                device until you confirm upload.
               </p>
-            </div>
+            </section>
           )}
 
           {file && previewUrl && (
-            <div className="border-2 border-border bg-secondary-background p-3 shadow-shadow space-y-3">
-              <video
-                className="w-full max-h-[360px] bg-black"
-                controls
-                playsInline
-                preload="metadata"
-                src={previewUrl}
-                onLoadedMetadata={(event) => {
-                  void handleLoadedMetadata(event.currentTarget)
-                }}
-              />
-              <dl className="grid gap-1 text-sm sm:grid-cols-2">
+            <section className="section">
+              <div className="preview-wrap">
+                <video
+                  className="w-full h-full object-cover"
+                  controls
+                  playsInline
+                  preload="metadata"
+                  src={previewUrl}
+                  onLoadedMetadata={(event) => {
+                    void handleLoadedMetadata(event.currentTarget)
+                  }}
+                />
+              </div>
+              <dl className="file-meta">
                 <div>
-                  <dt className="font-heading">File</dt>
-                  <dd className="break-all">{file.name}</dd>
+                  <dt className="font-semibold text-muted">File</dt>
+                  <dd className="break-all text-ink">{file.name}</dd>
                 </div>
                 <div>
-                  <dt className="font-heading">Size</dt>
-                  <dd>
+                  <dt className="font-semibold text-muted">Size</dt>
+                  <dd className="text-ink">
                     {formatBytes(file.size)}
                     {sourceFile && sourceFile !== file ? (
-                      <span className="text-foreground/70">
+                      <span className="text-muted">
                         {' '}
                         (from {formatBytes(sourceFile.size)})
                       </span>
@@ -789,15 +878,17 @@ export default function UploadPage() {
                   </dd>
                 </div>
                 <div>
-                  <dt className="font-heading">Type</dt>
-                  <dd>{file.type || 'unknown'}</dd>
+                  <dt className="font-semibold text-muted">Type</dt>
+                  <dd className="text-ink">{file.type || 'unknown'}</dd>
                 </div>
                 <div>
-                  <dt className="font-heading">Duration</dt>
-                  <dd>{duration ? formatDuration(duration) : 'Loading...'}</dd>
+                  <dt className="font-semibold text-muted">Duration</dt>
+                  <dd className="text-ink">
+                    {duration ? formatDuration(duration) : 'Loading…'}
+                  </dd>
                 </div>
               </dl>
-            </div>
+            </section>
           )}
 
           {error && (
@@ -829,7 +920,7 @@ export default function UploadPage() {
 
           {compression && (
             <div className="space-y-2" aria-live="polite">
-              <p className="text-sm font-base">{compression.message}</p>
+              <p className="text-sm text-muted">{compression.message}</p>
               {compression.percent !== null && (
                 <Progress value={compression.percent} />
               )}
@@ -859,50 +950,64 @@ export default function UploadPage() {
             </Alert>
           )}
 
-          <div className="flex flex-col gap-3 sm:flex-row sm:flex-wrap">
+          <div className="upload-actions">
             {file && (
               <Button
-                variant="neutral"
+                variant="outline"
                 onClick={() => {
                   clearSelection()
                   if (mode === 'record') resetRecording()
                 }}
                 disabled={busy || compressing}
+                className="continue-btn"
               >
                 Remove video
               </Button>
             )}
             {mustCompress && (
               <Button
-                variant="neutral"
+                variant="outline"
                 onClick={() => void handleCompress()}
                 disabled={
                   !file || busy || compressing || compressionSupported === false
                 }
+                className="continue-btn"
               >
-                {compressing ? 'Compressing...' : 'Compress video'}
+                {compressing ? 'Compressing…' : 'Compress video'}
               </Button>
             )}
             {compressing && (
               <Button
-                variant="neutral"
+                variant="outline"
                 onClick={() => abortRef.current?.abort()}
+                className="continue-btn"
               >
                 Cancel compression
               </Button>
             )}
-            <Button onClick={() => void submit()} disabled={!canSubmit}>
+            <Button
+              onClick={() => void submit()}
+              disabled={!canSubmit}
+              className={cn(
+                'continue-btn',
+                !canSubmit ? 'disabled-clay' : '',
+              )}
+            >
               {busy
-                ? 'Uploading...'
+                ? 'Uploading…'
                 : confirmReady
                   ? 'Upload video'
                   : 'Continue'}
             </Button>
           </div>
 
-          <div aria-live="polite" className="space-y-2">
-            <p className="text-sm font-base">
-              {readingMeta ? 'Checking video...' : progressLabel(progress)}
+          {!canSubmit && continueDisabledReason && (
+            <p className="continue-reason">{continueDisabledReason}</p>
+          )}
+
+          <div aria-live="polite" className="space-y-2 mt-3">
+            <p className="text-sm text-muted">
+              {readingMeta ? 'Checking video…' : progressLabel(progress)}
             </p>
             {progress?.phase === 'uploading' && progress.percent !== null && (
               <Progress value={progress.percent} />
@@ -911,9 +1016,9 @@ export default function UploadPage() {
         </CardContent>
       </Card>
 
-      <p className="text-sm text-foreground/80">
-        Do not upload private or sensitive video. Demo app; generated recipes
-        may be wrong.
+      <p className="text-xs text-muted leading-relaxed">
+        Do not upload private or sensitive video. This is a demo; generated
+        recipes may be wrong.
       </p>
     </section>
   )

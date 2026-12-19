@@ -1,177 +1,50 @@
-import { useQuery, useQueryClient } from '@tanstack/react-query'
+/* Home / landing — simple entry point to upload or record a cooking video */
 import { Link } from 'react-router'
-import { Button, buttonVariants } from '@/components/ui/button'
-import {
-  Card,
-  CardContent,
-  CardDescription,
-  CardHeader,
-  CardTitle,
-} from '@/components/ui/card'
-import { Skeleton } from '@/components/ui/skeleton'
-import { deleteHistory, listHistory } from '../lib/storage/history'
-import type { HistoryRecord } from '../lib/storage/history'
-
-let uploadPrefetched = false
-function prefetchUpload() {
-  if (uploadPrefetched) return
-  uploadPrefetched = true
-  void import('./UploadPage')
-}
-
-function statusLabel(status: HistoryRecord['status']): string {
-  if (status === 'uploading') return 'Uploading'
-  if (status === 'processing') return 'Processing'
-  if (status === 'completed') return 'Completed'
-  if (status === 'expired') return 'Expired'
-  return 'Failed'
-}
-
-const STEPS = [
-  {
-    title: 'Record or upload',
-    body: 'Use your camera or pick a cooking video. Up to 4 minutes.',
-  },
-  {
-    title: 'Compress locally',
-    body: 'Large videos get compressed in your browser before upload.',
-  },
-  {
-    title: 'Cook from structure',
-    body: 'Get ingredients, steps, and timestamps you can actually use.',
-  },
-] as const
+import { Play, Camera, ArrowRight } from 'lucide-react'
 
 export default function HomePage() {
-  const queryClient = useQueryClient()
-  const historyQuery = useQuery({
-    queryKey: ['history'],
-    queryFn: listHistory,
-    staleTime: 0,
-  })
-  const items = historyQuery.data ?? []
-
-  async function remove(jobId: string) {
-    await deleteHistory(jobId)
-    for (const key of ['history', 'job', 'recipe']) {
-      queryClient.removeQueries({ queryKey: [key, jobId] })
-    }
-    await queryClient.invalidateQueries({ queryKey: ['history'] })
-  }
-
   return (
-    <div className="space-y-10">
-      <section className="max-w-[900px]">
-        <p className="eyebrow">FROM FOOTAGE TO FLAVOUR</p>
-        <h1>Turn cooking videos into recipes you can use.</h1>
-        <p className="intro-copy">
-          Record or upload a cooking video. CHOPFRAME extracts ingredients,
-          steps, and timestamps — no account needed.
-        </p>
-        <div className="flex flex-col gap-3 sm:flex-row sm:items-center">
-          <Button
-            size="lg"
-            className="min-h-11"
-            render={
-              <Link
-                to="/upload"
-                onFocus={prefetchUpload}
-                onMouseEnter={prefetchUpload}
-                onPointerDown={prefetchUpload}
-              />
-            }
-            nativeButton={false}
-          >
-            Upload a video
-          </Button>
-          <p className="text-sm font-base text-foreground/80">
-            Guest mode · 3 uploads/day · 4 min max
-          </p>
+    <div className="min-h-screen flex flex-col items-center justify-center px-6 bg-[var(--color-bg)] text-[var(--color-ink)]">
+      <div className="max-w-[720px] w-full text-center space-y-8">
+        <div className="inline-flex items-center gap-2 radius-pill bg-[var(--color-surface)] px-4 py-2 clay-shadow">
+          <Camera className="size-5 text-forest" />
+          <span className="text-sm font-semibold text-forest">Record or upload video</span>
         </div>
-      </section>
 
-      <section aria-label="How it works" className="grid gap-4 md:grid-cols-3">
-        {STEPS.map((step, index) => (
-          <Card key={step.title}>
-            <CardHeader>
-              <p className="eyebrow">0{index + 1}</p>
-              <CardTitle>{step.title}</CardTitle>
-            </CardHeader>
-            <CardContent>
-              <p className="text-sm">{step.body}</p>
-            </CardContent>
-          </Card>
-        ))}
-      </section>
+        <h1 className="text-3xl md:text-4xl font-bold tracking-tight leading-snug clay-reveal clay-reveal-delay-1">
+          Turn cooking videos<br />
+          into recipes
+        </h1>
 
-      <Card>
-        <CardHeader>
-          <CardTitle>Recent recipes</CardTitle>
-          <CardDescription>
-            Saved locally in this browser. Pending jobs can be reopened.
-          </CardDescription>
-        </CardHeader>
-        <CardContent className="space-y-3 min-h-[120px]">
-          {historyQuery.isPending && (
-            <div
-              className="border-2 border-border bg-secondary-background p-4 shadow-shadow space-y-2"
-              aria-hidden="true"
-            >
-              <Skeleton className="h-5 w-2/3" />
-              <Skeleton className="h-4 w-full" />
-              <Skeleton className="h-4 w-1/3" />
-            </div>
-          )}
-          {!historyQuery.isPending && items.length === 0 && (
-            <div className="border-2 border-border bg-background p-4">
-              <p className="font-heading">No recipes yet</p>
-              <p className="mt-1 text-sm text-foreground/80">
-                Your uploaded jobs will show up here.
-              </p>
-            </div>
-          )}
-          {!historyQuery.isPending &&
-            items.map((item) => (
-              <div
-                key={item.jobId}
-                className="border-2 border-border bg-secondary-background p-3 shadow-shadow space-y-2"
-              >
-                <div className="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between">
-                  <div className="min-w-0">
-                    <p className="font-heading break-words">
-                      {item.title || 'Untitled recipe'}
-                    </p>
-                    <p className="text-sm text-foreground/70 break-all">
-                      {item.jobId}
-                    </p>
-                    <p className="text-sm">
-                      {statusLabel(item.status)} ·{' '}
-                      {new Date(item.updatedAt).toLocaleString()}
-                    </p>
-                  </div>
-                  <div className="flex gap-2">
-                    <Link
-                      to={`/jobs/${item.jobId}`}
-                      className={buttonVariants({
-                        variant: 'neutral',
-                        size: 'sm',
-                      })}
-                    >
-                      Open
-                    </Link>
-                    <Button
-                      variant="neutral"
-                      size="sm"
-                      onClick={() => void remove(item.jobId)}
-                    >
-                      Delete
-                    </Button>
-                  </div>
-                </div>
-              </div>
-            ))}
-        </CardContent>
-      </Card>
+        <p className="text-lg text-muted max-w-[480px] mx-auto leading-relaxed clay-reveal clay-reveal-delay-2">
+          Record a cooking clip or upload an MP4. We’ll pull out the
+          ingredients, instructions, and timestamps you can jump back to.
+        </p>
+
+        <div className="flex flex-col sm:flex-row gap-3 justify-center items-center clay-reveal clay-reveal-delay-3">
+          <Link
+            to="/upload"
+            className="flex-1 sm:flex-none w-[320px] radius-pill bg-forest text-white clay-shadow-green px-8 py-4 text-lg font-semibold hover:bg-forest-hover hover:shadow-none active:translate-y-[2px] active:scale-[0.98] active:clay-shadow-inset flex items-center justify-center gap-2"
+          >
+            <ArrowRight className="size-5" /> Start a recipe
+          </Link>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-6 text-muted text-sm pt-8 clay-reveal clay-reveal-delay-2">
+          <div className="flex flex-col items-center gap-2 clay-chip">
+            <Play className="size-6 clay-chip-icon" />
+            <span>MP4 / MOV / WebM</span>
+          </div>
+          <div className="flex flex-col items-center gap-2 clay-chip">
+            <Camera className="size-6 clay-chip-icon" />
+            <span>Camera recording</span>
+          </div>
+          <div className="flex flex-col items-center gap-2 clay-chip">
+            <span className="size-6 clay-chip-icon">⏱</span>
+            <span>Timestamps</span>
+          </div>
+        </div>
+      </div>
     </div>
-  )
+  );
 }
