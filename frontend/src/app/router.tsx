@@ -1,11 +1,9 @@
-import { lazy } from 'react'
 import { BrowserRouter, Route, Routes } from 'react-router'
 import AppLayout from '../components/layout/AppLayout'
 import HomePage from '../pages/HomePage'
-
-const UploadPage = lazy(() => import('../pages/UploadPage'))
-const JobPage = lazy(() => import('../pages/JobPage'))
-const NotFoundPage = lazy(() => import('../pages/NotFoundPage'))
+import UploadPage from '../pages/UploadPage'
+import JobPage from '../pages/JobPage'
+import NotFoundPage from '../pages/NotFoundPage'
 
 export default function AppRouter() {
   return (
@@ -19,5 +17,5 @@ export default function AppRouter() {
         </Route>
       </Routes>
     </BrowserRouter>
-  )
+  );
 }

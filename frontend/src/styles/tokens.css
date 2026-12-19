@@ -1,55 +1,190 @@
+/* Chopframe design tokens — Claymorphism visual language, second pass.
+   Mobile-first (360–430px), accessibility for older users.
+   Sage page background #DCE8D2 so cream cards #FBF9F3 float.
+   Primary green #2E9E5B / pressed #25834A. Warm accent #FFB86B.
+   No hard borders — depth comes from tinted clay shadows only. */
 :root {
-  --color-cream: #fff8e7;
-  --color-ink: #171717;
-  --color-mustard: #ffd43b;
-  --color-tomato: #ff5a36;
-  --color-lime: #aef359;
-  --color-lavender: #c4a7ff;
-  --color-sky: #8ed8ff;
-  --color-paper: #fff;
-  --font-display: 'Archivo Black', sans-serif;
-  --font-body: 'Space Grotesk', sans-serif;
-  --font-mono: 'IBM Plex Mono', monospace;
-  --space-1: 0.5rem;
-  --space-2: 1rem;
-  --space-3: 1.5rem;
-  --space-4: 2rem;
-  --space-5: 2.5rem;
-  --space-6: 3rem;
-  --space-8: 4rem;
-  --space-10: 5rem;
-  --space-12: 6rem;
-  --border-main: 3px solid var(--color-ink);
-  --border-secondary: 2px solid var(--color-ink);
-  --shadow-small: 3px 3px 0 var(--color-ink);
-  --shadow-main: 6px 6px 0 var(--color-ink);
-  --shadow-feature: 8px 8px 0 var(--color-ink);
-  --radius-field: 4px;
-  --radius-control: 8px;
-  --duration-control: 150ms;
-  --duration-reveal: 300ms;
+  /* ---------- Palette ---------- */
+  --color-bg: #DCE8D2;              /* sage page background */
+  --color-surface: #FBF9F3;         /* cream card surface */
+  --color-forest: #2E9E5B;          /* primary green */
+  --color-forest-pressed: #25834A;  /* primary green pressed */
+  --color-sage: #8FAB8A;            /* sage secondary */
+  --color-accent: #FFB86B;          /* warm accent: timer, record dot */
+  --color-ink: #1B2B22;             /* headings */
+  --color-body: #3F5247;            /* body text (never lighter) */
+  --color-muted: #6B7A71;           /* helper text */
+  --color-terracotta: #C96A4A;      /* caution / error */
+  --color-terracotta-bg: #FBECE6;
+  --color-success: #2E9E5B;
+  --color-error: #C96A4A;
+  --color-white: #ffffff;
 
-  /* neobrutalism.dev component tokens mapped to CHOPFRAME palette */
-  --background: #fff8e7;
-  --secondary-background: #ffffff;
-  --foreground: #171717;
-  --main: #ffd43b;
-  --main-foreground: #171717;
-  --border: #171717;
-  --ring: #171717;
-  --overlay: rgba(23, 23, 23, 0.8);
-  --shadow: 4px 4px 0px 0px var(--border);
-  --chart-1: #ffd43b;
-  --chart-2: #ff5a36;
-  --chart-3: #aef359;
-  --chart-4: #8ed8ff;
-  --chart-5: #c4a7ff;
-  --chart-active-dot: #171717;
+  /* ---------- Radius ---------- */
+  --radius-card: 28px;
+  --radius-input: 20px;
+  --radius-pill: 9999px;
+  --radius-tile: 24px;
+
+  /* ---------- Clay shadows (tinted, not grey) ---------- */
+  --clay-shadow:
+    12px 14px 28px rgba(60, 90, 70, 0.2),
+    -8px -8px 20px rgba(255, 255, 255, 0.9),
+    inset 4px 4px 8px rgba(255, 255, 255, 0.7),
+    inset -6px -6px 12px rgba(60, 90, 70, 0.14);
+  --clay-shadow-inset:
+    inset 4px 4px 8px rgba(255, 255, 255, 0.7),
+    inset -6px -6px 12px rgba(60, 90, 70, 0.14);
+  --clay-shadow-green:
+    12px 14px 28px rgba(46, 110, 70, 0.28),
+    -8px -8px 20px rgba(255, 255, 255, 0.9),
+    inset 0 4px 8px rgba(255, 255, 255, 0.4),
+    inset 0 -6px 10px rgba(0, 70, 35, 0.25);
+  --clay-shadow-green-inset:
+    inset 0 4px 8px rgba(255, 255, 255, 0.4),
+    inset 0 -6px 10px rgba(0, 70, 35, 0.25);
+
+  /* ---------- Focus ring (older users) ---------- */
+  --focus-ring: 0 0 0 3px var(--color-forest), 0 0 0 5px var(--color-white);
+
+  /* ---------- Motion ---------- */
+  --duration-control: 220ms;
+  --spring-reveal: cubic-bezier(0.34, 1.56, 0.64, 1);
+  --ease-soft: cubic-bezier(0.4, 0, 0.2, 1);
+
+  /* ---------- Typography (accessible sizes) ---------- */
+  --font-display: 'Poppins', sans-serif;
+  --font-body: 'Poppins', sans-serif;
+  --text-body: 17px;        /* min body text */
+  --text-helper: 15px;      /* min helper text */
+  --text-button: 18px;      /* min button text */
+  --text-label: 18px;       /* tile labels */
+  --text-heading: clamp(1.5rem, 6vw, 2rem);
+
+  /* ---------- Layout ---------- */
+  --max-width: 720px;
+  --header-height: 72px;
+  --tap-target: 56px;
+  --tap-gap: 12px;
+
+  /* ---------- Tailwind-mapped CSS variables ---------- */
+  --background: var(--color-bg);
+  --secondary-background: var(--color-surface);
+  --foreground: var(--color-ink);
+  --main: var(--color-forest);
+  --main-foreground: #ffffff;
+  --border: transparent;
+  --ring: var(--color-forest);
+  --overlay: rgba(60, 90, 70, 0.35);
+  --shadow: var(--clay-shadow);
+  --shadow-soft: var(--clay-shadow);
+  --shadow-card: var(--clay-shadow);
+  --chart-1: var(--color-forest);
+  --chart-2: var(--color-sage);
+  --chart-3: var(--color-terracotta);
+  --chart-4: var(--color-bg);
+  --chart-5: var(--color-muted);
 }
 
-@media (prefers-reduced-motion: reduce) {
-  :root {
-    --duration-control: 0ms;
-    --duration-reveal: 0ms;
+@import 'tailwindcss';
+
+@layer base {
+  html { scrollbar-gutter: stable; }
+  body {
+    margin: 0;
+    min-width: 0;
+    font-family: var(--font-body);
+    font-size: var(--text-body);
+    line-height: 1.6;
+    color: var(--color-body);
+    background: var(--background);
+    text-rendering: optimizeLegibility;
+    -webkit-font-smoothing: antialiased;
+    overflow-x: hidden;
   }
+  h1, h2, h3, h4, h5, h6 {
+    font-family: var(--font-display);
+    font-weight: 700;
+    letter-spacing: -0.01em;
+    color: var(--color-ink);
+  }
+  :focus-visible {
+    outline: none;
+    box-shadow: var(--focus-ring);
+    border-radius: var(--radius-input);
+  }
+  button, input, select, textarea { font: inherit; }
+  img, video { max-width: 100%; display: block; }
+}
+
+@layer utilities {
+  .radius-card { border-radius: var(--radius-card); }
+  .radius-input { border-radius: var(--radius-input); }
+  .radius-pill { border-radius: var(--radius-pill); }
+  .radius-tile { border-radius: var(--radius-tile); }
+  .clay-shadow { box-shadow: var(--clay-shadow); }
+  .clay-shadow-inset { box-shadow: var(--clay-shadow-inset); }
+  .clay-shadow-green { box-shadow: var(--clay-shadow-green); }
+  .clay-shadow-green-inset { box-shadow: var(--clay-shadow-green-inset); }
+  .text-ink { color: var(--color-ink); }
+  .text-body { color: var(--color-body); }
+  .text-muted { color: var(--color-muted); }
+  .text-forest { color: var(--color-forest); }
+  .text-accent { color: var(--color-accent); }
+  .bg-forest { background-color: var(--color-forest); }
+  .bg-surface { background-color: var(--color-surface); }
+  .bg-sage { background-color: var(--color-sage); }
+  .bg-accent { background-color: var(--color-accent); }
+  .bg-terracotta-bg { background-color: var(--color-terracotta-bg); }
+  .border-none { border: none; }
+  .text-size-body { font-size: var(--text-body); }
+  .text-size-helper { font-size: var(--text-helper); }
+  .text-size-button { font-size: var(--text-button); }
+  .text-size-label { font-size: var(--text-label); }
+}
+
+/* ---------- Clay animations ---------- */
+@keyframes clay-pulse {
+  0% { transform: scale(1); box-shadow: var(--clay-shadow-green); }
+  50% { transform: scale(1.04); box-shadow: 0 0 0 14px rgba(46, 110, 70, 0.35), var(--clay-shadow-green); }
+  100% { transform: scale(1); box-shadow: var(--clay-shadow-green); }
+}
+@keyframes clay-reveal {
+  from { clip-path: inset(0 0 100% 0); opacity: 0; }
+  to { clip-path: inset(0); opacity: 1; }
+}
+@keyframes clay-slide {
+  from { transform: translateX(-100%); }
+  to { transform: translateX(0); }
+}
+@keyframes clay-tile-select {
+  0% { transform: scale(1); }
+  50% { transform: scale(1.06); }
+  100% { transform: scale(1); }
+}
+
+.clay-pulse-once {
+  animation: clay-pulse 300ms var(--ease-soft);
+}
+.clay-reveal {
+  animation: clay-reveal 500ms var(--spring-reveal) forwards;
+}
+.clay-reveal-delay-1 { animation-delay: 80ms; }
+.clay-reveal-delay-2 { animation-delay: 160ms; }
+.clay-reveal-delay-3 { animation-delay: 240ms; }
+.clay-tile-selected {
+  animation: clay-tile-select 350ms var(--spring-reveal);
+}
+
+/* Reduce motion */
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+  .clay-pulse-once { animation: none; }
+  .clay-reveal { animation: none; clip-path: inset(0); opacity: 1; }
+  .clay-tile-selected { animation: none; }
 }
