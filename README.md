@@ -179,21 +179,21 @@ No separately configured CloudFront distribution, EC2 instance, database, or cus
 **Owner:** TBD  
 **Directories:** `ai/`
 
-- [ ] Set up Strands Agents SDK, Boto3, and Pydantic dependencies.
-- [ ] Verify access to a Bedrock Nova model supporting video input in the selected region.
-- [ ] Implement parsing of Transcribe-compatible transcript JSON word-level timestamps (from Faster Whisper).
-- [ ] Implement retrieval of the source video and transcript from S3.
-- [ ] Implement Bedrock video analysis for actions, gestures, utensils, ingredients, and cooking cues.
-- [ ] Align visual observations with spoken instructions using timestamps.
-- [ ] Resolve expressions such as “thoda sa” using visible evidence where possible.
-- [ ] Explicitly label uncertain measurements; do not invent quantities or visual observations.
-- [ ] Implement a single Strands Agent with transcript and video-analysis tools.
-- [ ] Design prompts for beginner-friendly, ordered recipe generation.
-- [ ] Define and validate structured recipe output using Pydantic.
-- [ ] Implement recipe-generation Lambda handler and save validated results to S3.
-- [ ] Update status on success or failure and avoid unnecessary duplicate processing.
-- [ ] Test Hindi/Hinglish commentary and gesture alignment using sample cooking videos.
-- [ ] Measure processing latency and optimize model calls where practical.
+- [x] Set up Strands Agents SDK, Boto3, and Pydantic dependencies.
+- [x] Verify access to a Bedrock Nova model supporting video input in the selected region. (model ids resolved in ai/video_analysis.py; live verification needs AWS credentials)
+- [x] Implement parsing of Transcribe-compatible transcript JSON word-level timestamps (from Faster Whisper).
+- [x] Implement retrieval of the source video and transcript from S3.
+- [x] Implement Bedrock video analysis for actions, gestures, utensils, ingredients, and cooking cues. (live Bedrock call needs AWS)
+- [x] Align visual observations with spoken instructions using timestamps.
+- [x] Resolve expressions such as “thoda sa” using visible evidence where possible.
+- [x] Explicitly label uncertain measurements; do not invent quantities or visual observations.
+- [x] Implement a single Strands Agent with transcript and video-analysis tools.
+- [x] Design prompts for beginner-friendly, ordered recipe generation.
+- [x] Define and validate structured recipe output using Pydantic.
+- [x] Implement recipe-generation Lambda handler and save validated results to S3.
+- [x] Update status on success or failure and avoid unnecessary duplicate processing.
+- [ ] Test Hindi/Hinglish commentary and gesture alignment using sample cooking videos. (unit-tested; end-to-end needs sample videos + AWS)
+- [ ] Measure processing latency and optimize model calls where practical. (latency recorded in handler; needs live run)
 
 **Deliverable:** An AI pipeline that generates accurate, timestamped recipes combining speech and visual cooking evidence.
 
