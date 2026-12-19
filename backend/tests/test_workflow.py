@@ -1,5 +1,6 @@
 import itertools
 import json
+import logging
 from io import BytesIO
 from pathlib import Path
 from types import SimpleNamespace
@@ -193,7 +194,8 @@ def test_pipeline(upload, monkeypatch, extension):
     wf.dispatch(u.event, None)
     u.states.start_execution.assert_called_once()
     assert u.job()["stage"] == "video_analysis" and u.job()["status"] == "processing"
-    assert u.lock()["ttl"] == u.job()["ttl"]
+    assert u.lock()["ttl"] == u.job()["deadline"] == jobs.now() + 900
+    assert u.lock()["ttl"] < u.job()["ttl"]
     key = f"transcripts/{u.task['job_id']}.json"
     output = json.load(u.s3.get_object(Bucket=wf.bucket(), Key=key)["Body"])
     assert output["results"]["transcripts"] == [{"transcript": "hello"}]
@@ -214,6 +216,37 @@ def test_failure(upload, monkeypatch):
     wf.finalize(dict(u.task, error="FAILED"), None)
     assert u.job()["status"] == "failed" and u.job()["failure_code"] == "ValueError"
     assert u.lock() is None
+
+
+@pytest.mark.parametrize("status", ["FAILED", "TIMED_OUT", "ABORTED"])
+def test_stop_event(upload, status):
+    u = upload()
+    wf.dispatch(u.event, None)
+    detail = {"name": u.task["job_id"], "executionArn": u.task["arn"], "status": status}
+    wf.finalize({"detail": dict(detail, executionArn="other")}, None)
+    assert u.lock()
+    for _ in range(2):
+        wf.finalize({"detail": detail}, None)
+    assert u.job()["failure_code"] == status and u.lock() is None
+
+
+@pytest.mark.parametrize("error", ["Sandbox.Timedout", "Lambda.TooManyRequestsException",
+                                   "States.Timeout", "ValueError"])
+def test_caught_failure(upload, error):
+    u = upload()
+    wf.dispatch(u.event, None)
+    wf.finalize(dict(u.task, error=error), None)
+    with pytest.raises(wf.StaleExecution):
+        wf.finalize(u.task, None)
+    assert u.job()["status"] == "failed" and u.lock() is None
+
+
+def test_mismatched_content_type(upload, db):
+    u = upload()
+    db.put_item(Item=dict(u.job(), content_type="video/webm"))
+    wf.dispatch(u.event, None)
+    u.states.start_execution.assert_not_called()
+    assert u.job()["status"] == "failed" and u.lock() is None
 
 
 def test_lease(db, upload, monkeypatch):
@@ -267,6 +300,14 @@ def test_merge_order_overlap_and_validation(monkeypatch):
     result = wf.combine(job, parts)["results"]
     assert result["transcripts"] == [{"transcript": "first second"}]
     assert result["items"][1]["start_time"] == "118.000"
+    from backend.live import validate
+    assert result["segments"][-1]["end_time"] == "118.500"
+    assert validate(wf.combine(job, parts[::-1]), "test", 130) == 2
+    with pytest.raises(ValueError):
+        validate(wf.combine(job, parts), "test", 117)
+    silent = wf.combine(job, [part(0, []), part(1, [])])
+    assert validate(silent, "test", 130) == 0
+    assert silent["results"]["segments"] == []
     bad_confidence = dict(parts[1])
     bad_confidence["results"] = dict(parts[1]["results"])
     bad_confidence["results"]["items"] = [
@@ -304,3 +345,14 @@ def test_asl():
             retry["ErrorEquals"]
         )
     assert states["RecordFailure"]["Next"] == "Failed"
+
+
+def test_stage_metrics(upload, caplog):
+    u = upload()
+    wf.dispatch(u.event, None)
+    with caplog.at_level(logging.INFO):
+        wf.finalize(dict(u.task, error="ValueError"), None)
+    record = next(r for r in caplog.records if r.message == "stage_finished")
+    assert record.job_id == u.task["job_id"]
+    assert record.stage == "finalize"
+    assert record.elapsed_ms >= 0

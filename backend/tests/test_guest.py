@@ -50,6 +50,18 @@ def test_ip(data):
     assert post(data, "2001:db8::1")[1]["job_token"] == post(data, "2001:0db8::1")[1]["job_token"]
 
 
+@pytest.mark.parametrize("enabled,source,limit", [
+    ("false", "recording", 600), ("false", "upload", 600),
+    ("true", "upload", 600), ("true", "recording", 1200),
+])
+def test_recording_policy(data, monkeypatch, enabled, source, limit):
+    monkeypatch.setenv("MAX_VIDEO_SECONDS", "1200")
+    monkeypatch.setenv("ALLOW_RECORDING_TESTS", enabled)
+    assert jobs.guest_seconds(source) == limit
+    assert post(dict(data, source=source, duration_seconds=limit + 1))[0] == 400
+    assert post(dict(data, source=source, duration_seconds=limit))[0] == 200
+
+
 @pytest.mark.parametrize("kind", ["ip", "browser", "global"])
 def test_quota_atomicity(data, db, monkeypatch, kind):
     monkeypatch.setenv(kind.upper() + "_DAILY_LIMIT", "1")
