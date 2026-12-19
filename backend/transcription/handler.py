@@ -111,6 +111,7 @@ def recognize(path, job_id, context, media_seconds, allow_silence=False):
     return result
 
 
+@workflow.measured
 def prepare(event, context):
     db = jobs.table()
     job = workflow.active(db, event)
@@ -148,6 +149,7 @@ def prepare(event, context):
     return {"chunks": chunks, "concurrency": int(os.environ["MAP_CONCURRENCY"])}
 
 
+@workflow.measured
 def chunk_handler(event, context):
     db = jobs.table()
     job = workflow.active(db, event)

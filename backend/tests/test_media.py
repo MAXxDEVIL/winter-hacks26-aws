@@ -4,7 +4,7 @@ import pytest
 from backend.transcription.media import inspect_video
 
 
-def sample(path, audio=True):
+def sample(path, audio=True, seconds=2):
     webm = path.suffix == ".webm"
     with av.open(str(path), "w") as out:
         video = out.add_stream("libvpx" if webm else "mpeg4", rate=2)
@@ -12,7 +12,7 @@ def sample(path, audio=True):
         if audio:
             sound = out.add_stream("libopus" if webm else "aac", rate=48000)
             sound.layout = "mono"
-        for i in range(4):
+        for i in range(seconds * 2):
             frame = av.VideoFrame(32, 32, "yuv420p")
             frame.pts = i
             out.mux(video.encode(frame))
@@ -47,3 +47,26 @@ def test_corrupt(tmp_path, payload):
     path.write_bytes(payload)
     with pytest.raises((ValueError, av.FFmpegError)):
         inspect_video(str(path), 150, lambda: None)
+
+
+@pytest.mark.parametrize("extension,seconds,count", [("mp4", 600, 6), ("webm", 1200, 11)])
+def test_maximum_media(tmp_path, extension, seconds, count):
+    from io import BytesIO
+
+    from backend.api.workflow import manifest
+    from backend.transcription.media import flac
+
+    path = sample(tmp_path / ("limit." + extension), seconds=seconds)
+    pcm = BytesIO()
+    assert inspect_video(path, seconds, lambda: None, pcm) == pytest.approx(seconds, abs=.05)
+    chunks = manifest("limit", pcm.tell() // 2, 120, 5)
+    assert len(chunks) == count and chunks[-1]["duration"] < 120
+    for chunk in chunks:
+        with av.open(BytesIO(flac(pcm, chunk))) as audio:
+            assert sum(f.samples for f in audio.decode(audio=0)) == pytest.approx(
+                chunk["duration"] * 16000, abs=1)
+    if extension == "webm":
+        with open(path, "r+b") as stream:
+            stream.truncate(10000)
+        with pytest.raises((ValueError, av.FFmpegError)):
+            inspect_video(path, seconds, lambda: None)

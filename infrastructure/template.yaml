@@ -95,6 +95,14 @@ Parameters:
     Default: http://localhost:5173
     Description: Frontend origin for browser uploads, without a trailing slash.
     AllowedPattern: 'https?://[a-zA-Z0-9.-]+(:[0-9]+)?'
+  EnableMockRecipe:
+    Type: String
+    Default: 'false'
+    AllowedValues: ['true', 'false']
+    Description: Enable the disabled-by-default mock recipe writer for integration tests only.
+
+Conditions:
+  MockRecipeEnabled: !Equals [!Ref EnableMockRecipe, 'true']
 
 Globals:
   Function:
@@ -289,6 +297,7 @@ Resources:
           PLAYBACK_SECONDS: !Ref PlaybackSeconds
       LoggingConfig:
         LogGroup: !Ref ApiLogs
+        LogFormat: JSON
       Events:
         Health:
           Type: HttpApi
@@ -573,6 +582,169 @@ Resources:
       SourceAccount: !Ref AWS::AccountId
       SourceArn: !Sub 'arn:${AWS::Partition}:s3:::${ExistingBucketName}'
 
+  ExecutionFailures:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      Namespace: AWS/States
+      MetricName: ExecutionsFailed
+      Dimensions: [{Name: StateMachineArn, Value: !Ref TranscriptionWorkflow}]
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+
+  ExecutionTimeouts:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      Namespace: AWS/States
+      MetricName: ExecutionsTimedOut
+      Dimensions: [{Name: StateMachineArn, Value: !Ref TranscriptionWorkflow}]
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+
+  SlowWorkflow:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      Namespace: AWS/States
+      MetricName: ExecutionTime
+      Dimensions: [{Name: StateMachineArn, Value: !Ref TranscriptionWorkflow}]
+      Statistic: Maximum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 2700000
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+
+  WorkerErrors:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      Namespace: AWS/Lambda
+      MetricName: Errors
+      Dimensions: [{Name: FunctionName, Value: !Ref TranscriptionWorker}]
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+
+  WorkerThrottles:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      Namespace: AWS/Lambda
+      MetricName: Throttles
+      Dimensions: [{Name: FunctionName, Value: !Ref TranscriptionWorker}]
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+
+  DispatchErrors:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      Namespace: AWS/Lambda
+      MetricName: Errors
+      Dimensions: [{Name: FunctionName, Value: !Ref Dispatcher}]
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+
+  DispatchThrottles:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      Namespace: AWS/Lambda
+      MetricName: Throttles
+      Dimensions: [{Name: FunctionName, Value: !Ref Dispatcher}]
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+
+  MockRecipeLogs:
+    Type: AWS::Logs::LogGroup
+    Metadata:
+      com.aws.cloudformation.Context: {why: Record mock handoff tests, must: [Expire logs after seven days]}
+    Properties:
+      RetentionInDays: 7
+
+  MockRecipeFunction:
+    Type: AWS::Serverless::Function
+    Metadata:
+      com.aws.cloudformation.Context: {why: Prove transcription-to-recipe handoff, must: [Never call Bedrock or infer facts]}
+    Properties:
+      CodeUri: ../backend/
+      Runtime: python3.13
+      Handler: recipe.handler.handler
+      MemorySize: 256
+      Timeout: 30
+      LoggingConfig: {LogGroup: !Ref MockRecipeLogs, LogFormat: JSON}
+      Environment:
+        Variables:
+          VIDEO_BUCKET: !Ref ExistingBucketName
+          ENABLE_MOCK_RECIPE: !Ref EnableMockRecipe
+      Policies:
+        - Statement:
+            - Effect: Allow
+              Action: [dynamodb:GetItem, dynamodb:UpdateItem]
+              Resource: !GetAtt GuestJobs.Arn
+              Condition:
+                ForAllValues:StringLike:
+                  dynamodb:LeadingKeys: ['job#*']
+            - Effect: Allow
+              Action: dynamodb:DeleteItem
+              Resource: !GetAtt GuestJobs.Arn
+              Condition:
+                ForAllValues:StringLike:
+                  dynamodb:LeadingKeys: ['lock#*']
+            - Effect: Allow
+              Action: [logs:CreateLogStream, logs:PutLogEvents]
+              Resource: !GetAtt MockRecipeLogs.Arn
+            - Effect: Allow
+              Action: s3:GetObject
+              Resource: !Sub 'arn:${AWS::Partition}:s3:::${ExistingBucketName}/transcripts/*.json'
+            - Effect: Allow
+              Action: s3:PutObject
+              Resource:
+                - !Sub 'arn:${AWS::Partition}:s3:::${ExistingBucketName}/recipes/*.json'
+                - !Sub 'arn:${AWS::Partition}:s3:::${ExistingBucketName}/status/*.json'
+
+  MockRecipePermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      Action: lambda:InvokeFunction
+      FunctionName: !GetAtt MockRecipeFunction.Arn
+      Principal: events.amazonaws.com
+      SourceArn: !GetAtt TranscriptionSucceededRule.Arn
+
+  TranscriptionSucceededRule:
+    Type: AWS::Events::Rule
+    Metadata:
+      com.aws.cloudformation.Context: {why: Hand successful transcriptions to Phase 6, must: [Stay disabled until explicitly enabled]}
+    Properties:
+      State: !If [MockRecipeEnabled, ENABLED, DISABLED]
+      EventPattern:
+        source: [aws.states]
+        detail-type: [Step Functions Execution Status Change]
+        detail:
+          stateMachineArn: [!Ref TranscriptionWorkflow]
+          status: [SUCCEEDED]
+      Targets:
+        - Id: MockRecipe
+          Arn: !GetAtt MockRecipeFunction.Arn
+
 Outputs:
   WorkflowArn:
     Value: !Ref TranscriptionWorkflow
@@ -580,3 +752,5 @@ Outputs:
     Value: !Sub 'https://${HttpApi}.execute-api.${AWS::Region}.${AWS::URLSuffix}'
   BucketName:
     Value: !Ref VideoBucket
+  TranscriptionSucceededRuleArn:
+    Value: !GetAtt TranscriptionSucceededRule.Arn

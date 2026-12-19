@@ -1,8 +1,11 @@
 """Standard workflow identity, lease and immutable S3 artifacts."""
 
 import json
+import logging
 import os
 import re
+import time
+from functools import wraps
 from urllib.parse import unquote_plus
 
 import boto3
@@ -16,6 +19,39 @@ else:
 UPLOAD = re.compile(
     r"uploads/([0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12})\.(mp4|webm)"
 )
+
+
+log = logging.getLogger(__name__)
+log.setLevel(logging.INFO)
+
+
+def measured(function):
+    @wraps(function)
+    def invoke(event, context):
+        start = time.monotonic()
+        detail = event.get("detail", {})
+        chunk = event.get("chunk", {})
+        fields = {
+            "job_id": event.get("job_id", detail.get("name")),
+            "stage": function.__name__,
+            "execution": event.get("arn", detail.get("executionArn")),
+            "chunk_index": chunk.get("index"),
+            "chunk_seconds": chunk.get("duration"),
+        }
+        try:
+            result = function(event, context)
+        except Exception as exc:
+            fields["error_type"] = type(exc).__name__
+            if function.__name__ == "prepare" and isinstance(exc, ValueError):
+                fields["invalid_media"] = True
+            raise
+        else:
+            fields["outcome"] = event.get("error", detail.get("status", "ok"))
+            return result
+        finally:
+            fields["elapsed_ms"] = round((time.monotonic() - start) * 1000)
+            log.info("stage_finished", extra=fields)
+    return invoke
 
 
 class StaleExecution(Exception):
@@ -93,6 +129,7 @@ def dispatch(event, context):
             and owner["ttl"] > jobs.now()
         ):
             continue
+        log.info("dispatch", extra={"job_id": job_id, "execution": arn, "replay": not pending})
         states = boto3.client("stepfunctions")
         try:
             states.start_execution(
@@ -191,8 +228,17 @@ def finish(event, error=None):
         job = jobs.read(db, "job#" + event["job_id"])
         if not job or job.get("execution_arn") != event["arn"]:
             raise
-        if job["status"] != "failed" and job["stage"] != "video_analysis":
+        if job["status"] == "failed":
+            if not error:
+                raise
+        elif job["stage"] != "video_analysis" or jobs.state(job, jobs.now()) != "processing":
             raise
+        elif error:
+            # Finalize can commit before its invocation times out or loses the response.
+            change = update(job, "SET #status=:failed, failure_code=:code",
+                            stage="video_analysis", failed="failed", code=error)
+            jobs.transact(db, [{"Update": change}, lock(job)])
+            job["status"] = "failed"
     else:
         if error:
             change = update(
@@ -204,14 +250,15 @@ def finish(event, error=None):
             jobs.transact(db, [{"Update": change}, lock(job)])
             job["status"] = "failed"
         else:
-            # Keep the browser reserved while Phase 6 is pending, bounded by job retention.
+            # Leave time for delayed success events without locking guests for seven days.
+            deadline = min(jobs.now() + 900, job["ttl"])
             change = update(
-                job, "SET #stage=:next, deadline=#ttl", next="video_analysis"
+                job, "SET #stage=:next, deadline=:until", next="video_analysis", until=deadline
             )
             change["ConditionExpression"] += (
                 " AND completed_chunks=total_chunks AND attribute_exists(final_etag)"
             )
-            jobs.transact(db, [{"Update": change}, lock(job, job["ttl"])])
+            jobs.transact(db, [{"Update": change}, lock(job, deadline)])
             job["stage"] = "video_analysis"
     jobs.mirror(
         boto3.client("s3"),
@@ -221,15 +268,23 @@ def finish(event, error=None):
     )
 
 
+@measured
 def finalize(event, context):
     if "detail" in event:
         detail = event["detail"]
+        if detail["status"] not in ("TIMED_OUT", "ABORTED", "FAILED"):
+            return
         event = {
             "job_id": detail["name"],
             "arn": detail["executionArn"],
             "error": detail["status"],
         }
-    finish(event, event.get("error"))
+        try:
+            finish(event, event["error"])
+        except StaleExecution:
+            return
+    else:
+        finish(event, event.get("error"))
 
 
 def put_once(s3, key, data, content_type="application/json", identity=None):
@@ -356,23 +411,32 @@ def combine(job, parts):
             words.append(
                 (i, {**item, "start_time": f"{start:.3f}", "end_time": f"{end:.3f}"})
             )
-    if not words:
-        raise ValueError("No speech detected")
+    # Silence is valid media. Group retained words by source chunk on the video timeline.
+    segments = []
+    for index, word in words:
+        if not segments or segments[-1]["chunk"] != index:
+            segments.append({"chunk": index, "start_time": word["start_time"], "text": ""})
+        segment = segments[-1]
+        segment["end_time"] = word["end_time"]
+        segment["text"] = (segment["text"] + " " + word["alternatives"][0]["content"]).strip()
     items = [word for _, word in words]
     text = " ".join(word["alternatives"][0]["content"] for word in items)
-    items.append({"alternatives": [{"content": "."}], "type": "punctuation"})
+    if items:
+        items.append({"alternatives": [{"content": "."}], "type": "punctuation"})
     return {
         "jobName": "andaaz-" + job["job_id"],
         "accountId": os.environ["ACCOUNT_ID"],
         "status": "COMPLETED",
         "results": {
-            "language_code": language,
+            "language_code": language or parts[0]["results"]["language_code"],
+            "segments": segments,
             "transcripts": [{"transcript": text}],
             "items": items,
         },
     }
 
 
+@measured
 def merge(event, context):
     db = jobs.table()
     job = active(db, event)

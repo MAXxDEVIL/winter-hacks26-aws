@@ -31,7 +31,8 @@ def inspect_video(path, limit, check_budget, pcm=None):
                 raise ValueError("Unsupported WebM codecs")
             if video.width * video.height > 4096 * 2160 or audio.channels > 8:
                 raise ValueError("Unsupported stream dimensions")
-            seconds = (media.duration or 0) / av.time_base
+            declared = (media.duration or 0) / av.time_base
+            seconds = 0
             resampler = av.AudioResampler(format="s16", layout="mono", rate=16000)
             samples = frames = 0
             for frame in media.decode(video, audio):
@@ -53,10 +54,14 @@ def inspect_video(path, limit, check_budget, pcm=None):
                     raise ValueError("Video exceeds maximum duration")
             if not frames or not samples or seconds <= 0:
                 raise ValueError("Video has no playable media")
+            if declared > seconds + 1:
+                raise ValueError("Truncated media")
+            if declared > limit + 0.05:
+                raise ValueError("Video exceeds maximum duration")
             if pcm is not None:
                 for block in resampler.resample(None):
                     write_audio(pcm, block, limit)
-            return min(seconds, limit)
+            return min(max(seconds, declared), limit)
 
 
 def write_audio(pcm, block, limit):

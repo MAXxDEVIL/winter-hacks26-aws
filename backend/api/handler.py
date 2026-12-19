@@ -129,6 +129,8 @@ def handler(event, context):
         except ValueError as exc:
             return response(400, error=str(exc))
         code, body = guest.authorize(data, address, s3_client())
+        if code == 429:
+            log.warning("quota_rejected", extra={"restriction": body["restriction"]})
         return response(code, **body)
     except (BotoCoreError, ClientError, KeyError, ValueError, TypeError, RuntimeError):
         log.error("Could not initialize upload")
