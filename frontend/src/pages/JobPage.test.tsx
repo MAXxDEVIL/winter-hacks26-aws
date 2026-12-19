@@ -47,12 +47,25 @@ describe('JobPage', () => {
     getHistory.mockReset()
     getHistory.mockResolvedValue({
       jobId: 'job-1',
+      jobAccessToken: 'a'.repeat(64),
       title: 'Saved job',
       status: 'processing',
       createdAt: '',
       updatedAt: '',
     })
     patchHistory.mockResolvedValue(null)
+  })
+
+  it('shows expiration without fetching a recipe', async () => {
+    getJobStatus.mockResolvedValue({
+      jobId: 'job-1',
+      status: 'expired',
+      stage: 'upload',
+    })
+    renderPage()
+    expect(await screen.findByText('Recipe job expired')).toBeInTheDocument()
+    expect(getJobStatus).toHaveBeenCalledWith('job-1', 'a'.repeat(64))
+    expect(getRecipe).not.toHaveBeenCalled()
   })
 
   it('polls status and renders recipe when completed', async () => {
@@ -96,7 +109,9 @@ describe('JobPage', () => {
     ).toBeInTheDocument()
     expect(screen.getByText('Egg')).toBeInTheDocument()
     expect(screen.getByText('Mix.')).toBeInTheDocument()
-    await waitFor(() => expect(getRecipe).toHaveBeenCalled())
+    await waitFor(() =>
+      expect(getRecipe).toHaveBeenCalledWith('job-1', 'a'.repeat(64)),
+    )
   })
 
   it('jumps video to timestamp when clicked', async () => {
@@ -137,6 +152,13 @@ describe('JobPage', () => {
     fireEvent.click(btn)
     expect(video.currentTime).toBe(65)
     expect(play).toHaveBeenCalled()
+    const load = vi
+      .spyOn(window.HTMLMediaElement.prototype, 'load')
+      .mockImplementation(() => {})
+    fireEvent.error(video)
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh video link' }))
+    await waitFor(() => expect(load).toHaveBeenCalled())
+    expect(getRecipe).toHaveBeenCalledTimes(2)
     playSpy.mockRestore()
   })
 
@@ -158,7 +180,7 @@ describe('JobPage', () => {
         {
           name: 'Salt',
           quantity: null,
-          unit: null,
+          unit: 'tsp',
           measurementStatus: 'estimated',
           originalText: 'a pinch',
         },
@@ -171,6 +193,7 @@ describe('JobPage', () => {
     renderPage()
     const qty = await screen.findByLabelText('Salt quantity')
     fireEvent.change(qty, { target: { value: '2' } })
+    expect(screen.getByLabelText('Salt unit')).toHaveValue('tsp')
     expect(screen.getByText(/edited locally/i)).toBeInTheDocument()
     expect(localStorage.getItem('chopframe:ingredient-edits:job-1')).toContain(
       '"quantity":"2"',

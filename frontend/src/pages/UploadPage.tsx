@@ -49,7 +49,6 @@ function progressLabel(progress: UploadProgress | null): string {
   if (progress.phase === 'uploading') {
     return `Uploading video... ${progress.percent ?? 0}%`
   }
-  if (progress.phase === 'creating-job') return 'Starting recipe job...'
   return 'Upload complete.'
 }
 
@@ -220,6 +219,7 @@ export default function UploadPage() {
   }
 
   async function handleLoadedMetadata(target: HTMLVideoElement) {
+    if (mode === 'record' && file === sourceFile && duration !== null) return
     const nextDuration = Number.isFinite(target.duration)
       ? target.duration
       : null
@@ -228,6 +228,7 @@ export default function UploadPage() {
     setReadingMeta(true)
     try {
       const meta = await readVideoMeta(file)
+      setDuration(meta.durationSec)
       const problem = validateVideoMeta(file, meta)
       if (problem) {
         setMetaError(problem)
@@ -385,7 +386,7 @@ export default function UploadPage() {
       const recorded = new File(
         [blob],
         `chopframe-recording-${Date.now()}.${ext}`,
-        { type: actualMime, lastModified: Date.now() },
+        { type: actualMime.split(';')[0], lastModified: Date.now() },
       )
       setFile(recorded)
       setSourceFile(recorded)
@@ -495,7 +496,7 @@ export default function UploadPage() {
   }
 
   async function submit() {
-    if (!file || busy || readingMeta || compressing) return
+    if (!file || duration === null || busy || readingMeta || compressing) return
     const problem = validateReadyForUpload(
       file,
       duration !== null ? { durationSec: duration, width: 0, height: 0 } : null,
@@ -511,7 +512,12 @@ export default function UploadPage() {
     setBusy(true)
     setError(null)
     try {
-      const result = await runUploadFlow(file, setProgress)
+      const result = await runUploadFlow(
+        file,
+        setProgress,
+        duration,
+        mode === 'record' ? 'recording' : 'upload',
+      )
       if (typeof result.remainingUploads === 'number') {
         setRemainingUploads(result.remainingUploads)
       }
@@ -540,6 +546,7 @@ export default function UploadPage() {
   const mustCompress = file ? needsCompression(file) : false
   const canSubmit =
     !!file &&
+    duration !== null &&
     !busy &&
     !readingMeta &&
     !compressing &&
@@ -591,6 +598,7 @@ export default function UploadPage() {
               type="button"
               variant={mode === 'upload' ? 'default' : 'neutral'}
               onClick={() => {
+                if (mode === 'record') clearSelection()
                 setMode('upload')
                 resetRecording()
               }}
@@ -813,8 +821,8 @@ export default function UploadPage() {
               <AlertCircleIcon />
               <AlertTitle>Compression needed</AlertTitle>
               <AlertDescription>
-                This file is {formatBytes(file?.size ?? 0)}. Compress it to{' '}
-                {formatBytes(MAX_UPLOAD_BYTES)} or less before upload.
+                Convert this video to MP4 at {formatBytes(MAX_UPLOAD_BYTES)} or
+                less before upload.
               </AlertDescription>
             </Alert>
           )}

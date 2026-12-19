@@ -1,4 +1,4 @@
-import { createJob, presignUpload, uploadToSignedUrl } from '../../lib/api'
+import { presignUpload, uploadToSignedUrl } from '../../lib/api'
 import { getGuestId } from '../../lib/storage/guestId'
 import { saveHistory } from '../../lib/storage/history'
 import {
@@ -11,7 +11,7 @@ import {
 import type { VideoMeta } from '../../lib/media/videoMeta'
 
 export type UploadProgress = {
-  phase: 'presign' | 'uploading' | 'creating-job' | 'done'
+  phase: 'presign' | 'uploading' | 'done'
   percent: number | null
 }
 
@@ -61,7 +61,10 @@ export function validateVideoMeta(
 }
 
 export function needsCompression(file: File): boolean {
-  return file.size > MAX_UPLOAD_BYTES
+  return (
+    file.size > MAX_UPLOAD_BYTES ||
+    !['video/mp4', 'video/webm'].includes(file.type)
+  )
 }
 
 export function validateReadyForUpload(
@@ -70,28 +73,51 @@ export function validateReadyForUpload(
 ): string | null {
   const base = validateVideoFile(file) ?? validateVideoMeta(file, meta)
   if (base) return base
+  if (!meta) return 'Wait for the video duration before uploading.'
+  if (!['video/mp4', 'video/webm'].includes(file.type))
+    return 'Convert this video to MP4 before uploading.'
   if (file.size > MAX_UPLOAD_BYTES) {
     return `File is ${formatBytes(file.size)}. Compress it to ${formatBytes(MAX_UPLOAD_BYTES)} or less before uploading.`
   }
   return null
 }
 
+// Retrying the same selected file must not reserve another daily slot.
+const requestIds = new WeakMap<File, string>()
+
 export async function runUploadFlow(
   file: File,
   onProgress: (progress: UploadProgress) => void,
+  durationSec: number,
+  source: 'upload' | 'recording',
 ): Promise<UploadResult> {
+  const problem = validateReadyForUpload(file, {
+    durationSec,
+    width: 0,
+    height: 0,
+  })
+  if (problem) throw new Error(problem)
+  const contentType = file.type === 'video/webm' ? 'video/webm' : 'video/mp4'
+  const requestId = requestIds.get(file) ?? crypto.randomUUID()
+  requestIds.set(file, requestId)
   const guestId = getGuestId()
   const startedAt = new Date().toISOString()
   onProgress({ phase: 'presign', percent: null })
   const presign = await presignUpload({
-    filename: file.name,
-    contentType: file.type || 'video/mp4',
-    sizeBytes: file.size,
+    filename: `video.${contentType.slice(6)}`,
+    content_type: contentType,
+    size_bytes: file.size,
+    duration_seconds: durationSec,
+    browser_id: guestId,
+    source,
+    idempotency_key: requestId,
   })
 
   const baseRecord = {
     jobId: presign.jobId,
-    jobAccessToken: presign.jobId,
+    jobAccessToken: presign.jobAccessToken,
+    remainingUploads: presign.remainingUploads,
+    durationSec,
     title: file.name.replace(/\.[^.]+$/, '') || 'Untitled recipe',
     createdAt: startedAt,
     videoName: file.name,
@@ -109,18 +135,10 @@ export async function runUploadFlow(
     await uploadToSignedUrl(
       presign.uploadUrl,
       file,
-      file.type || 'video/mp4',
-      presign.requiredHeaders,
+      presign.contentType,
       (percent) => onProgress({ phase: 'uploading', percent }),
     )
 
-    onProgress({ phase: 'creating-job', percent: null })
-    await createJob({
-      jobId: presign.jobId,
-      objectKey: presign.objectKey,
-      originalFilename: file.name,
-      contentType: file.type || 'video/mp4',
-    })
     await saveHistory({
       ...baseRecord,
       updatedAt: new Date().toISOString(),
@@ -128,7 +146,6 @@ export async function runUploadFlow(
     })
 
     onProgress({ phase: 'done', percent: 100 })
-    void guestId
     return { jobId: presign.jobId, remainingUploads: presign.remainingUploads }
   } catch (error) {
     await saveHistory({

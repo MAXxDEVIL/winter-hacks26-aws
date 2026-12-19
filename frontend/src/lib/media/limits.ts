@@ -1,5 +1,8 @@
+import { env } from '../env'
+
 export const MAX_DURATION_SECONDS = 4 * 60
-export const MAX_UPLOAD_BYTES = 200 * 1024 * 1024
+export const MAX_UPLOAD_BYTES =
+  Math.min(env.VITE_MAX_UPLOAD_MB, 200) * 1024 * 1024
 export const MAX_INPUT_BYTES = 500 * 1024 * 1024
 export const TARGET_VIDEO_BITRATE = 1_500_000
 export const TARGET_AUDIO_BITRATE = 96_000

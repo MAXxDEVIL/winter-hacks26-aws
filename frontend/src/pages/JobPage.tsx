@@ -12,7 +12,6 @@ import {
   CardTitle,
 } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
-import { Progress } from '@/components/ui/progress'
 import { ApiError, getJobStatus, getRecipe } from '../lib/api'
 import type { JobStage, JobStatus } from '../lib/api'
 import { patchHistory, getHistory } from '../lib/storage/history'
@@ -60,7 +59,7 @@ const STAGES: { key: UiStage; label: string }[] = [
 ]
 
 function stageFor(status: JobStatus, stage: JobStage | null): UiStage {
-  if (status === 'failed') return 'failed'
+  if (status === 'failed' || status === 'expired') return 'failed'
   if (status === 'completed') return 'completed'
   if (stage === 'transcription') return 'transcription'
   if (stage === 'video_analysis') return 'video_analysis'
@@ -83,6 +82,7 @@ export default function JobPage() {
   const { jobId = '' } = useParams()
   const navigate = useNavigate()
   const videoRef = useRef<HTMLVideoElement | null>(null)
+  const [failedPlayback, setFailedPlayback] = useState<string | null>(null)
   const [editOverrides, setEditOverrides] = useState<
     Record<string, IngredientEdits>
   >({})
@@ -95,18 +95,21 @@ export default function JobPage() {
     enabled: !!jobId,
   })
 
+  const token = historyQuery.data?.jobAccessToken
   const jobQuery = useQuery({
     queryKey: ['job', jobId],
-    queryFn: () => getJobStatus(jobId),
-    enabled: !!jobId,
+    queryFn: () => getJobStatus(jobId, token),
+    enabled: !!jobId && historyQuery.isSuccess,
     refetchInterval: (query) => {
       const data = query.state.data
-      if (!data) return 2000
-      if (data.status === 'completed' || data.status === 'failed') return false
-      return 2000
+      if (query.state.error) return false
+      return data?.status === 'processing' || data?.status === 'pending'
+        ? 2000
+        : false
     },
     retry: (count, error) => {
-      if (error instanceof ApiError && error.status === 429) return false
+      if (error instanceof ApiError && error.status && error.status < 500)
+        return false
       return count < 2
     },
   })
@@ -114,13 +117,17 @@ export default function JobPage() {
   const job = jobQuery.data
   const uiStage = job ? stageFor(job.status, job.stage) : 'upload'
   const done = job?.status === 'completed'
-  const failed = job?.status === 'failed'
+  const expired = job?.status === 'expired'
+  const failed = job?.status === 'failed' || expired
 
   const recipeQuery = useQuery({
     queryKey: ['recipe', jobId],
-    queryFn: () => getRecipe(jobId),
-    enabled: !!jobId && done,
-    retry: 1,
+    queryFn: () => getRecipe(jobId, token),
+    enabled: !!jobId && done && historyQuery.isSuccess,
+    retry: (count, error) =>
+      count < 2 &&
+      error instanceof ApiError &&
+      (!error.status || error.status === 409 || error.status >= 500),
   })
 
   useEffect(() => {
@@ -128,10 +135,10 @@ export default function JobPage() {
     void patchHistory(jobId, {
       status: job.status === 'pending' ? 'processing' : job.status,
       error:
-        job.status === 'failed'
+        job.status === 'failed' || job.status === 'expired'
           ? (job.message ?? 'Processing failed.')
           : undefined,
-      updatedAt: job.updatedAt,
+      updatedAt: new Date().toISOString(),
     })
   }, [jobId, job])
 
@@ -146,19 +153,26 @@ export default function JobPage() {
   }, [jobId, recipeQuery.data])
 
   const errorMessage = useMemo(() => {
-    const err = jobQuery.error ?? recipeQuery.error
+    const err = historyQuery.error ?? jobQuery.error ?? recipeQuery.error
     if (!err) return null
     if (err instanceof ApiError) return err.message
-    return err instanceof Error ? err.message : 'Something went wrong.'
-  }, [jobQuery.error, recipeQuery.error])
+    return 'Could not read the job or recipe. Please retry.'
+  }, [historyQuery.error, jobQuery.error, recipeQuery.error])
 
-  const remaining = job?.remainingUploads
+  const remaining = historyQuery.data?.remainingUploads
   const history: HistoryRecord | null = historyQuery.data ?? null
 
   function downloadRecipe() {
     const recipe = recipeQuery.data
     if (!recipe) return
-    const payload = { ...recipe } // no token field exists; keep safe
+    const payload = {
+      ...recipe,
+      playbackUrl: undefined,
+      ingredients: recipe.ingredients.map((ingredient, i) => ({
+        ...ingredient,
+        ...edits[String(i)],
+      })),
+    }
     const blob = new Blob([JSON.stringify(payload, null, 2)], {
       type: 'application/json',
     })
@@ -177,7 +191,11 @@ export default function JobPage() {
   ) {
     const key = String(index)
     const base = editOverrides[jobId] ?? storedEdits
-    const current = base[key] ?? { quantity: '', unit: '' }
+    const ingredient = recipeQuery.data?.ingredients[index]
+    const current = base[key] ?? {
+      quantity: String(ingredient?.quantity ?? ''),
+      unit: ingredient?.unit ?? '',
+    }
     const next = { ...base, [key]: { ...current, [field]: value } }
     setEditOverrides((prev) => ({ ...prev, [jobId]: next }))
     writeEdits(jobId, next)
@@ -200,7 +218,7 @@ export default function JobPage() {
         </p>
         {typeof remaining === 'number' && (
           <p className="text-sm font-base">
-            Daily uploads remaining: {remaining}
+            Daily uploads remaining after this upload: {remaining}
           </p>
         )}
       </div>
@@ -210,6 +228,19 @@ export default function JobPage() {
           <AlertCircleIcon />
           <AlertTitle>Problem loading job</AlertTitle>
           <AlertDescription>{errorMessage}</AlertDescription>
+          <Button
+            onClick={() =>
+              void (
+                historyQuery.error
+                  ? historyQuery
+                  : jobQuery.error
+                    ? jobQuery
+                    : recipeQuery
+              ).refetch()
+            }
+          >
+            Retry
+          </Button>
         </Alert>
       )}
 
@@ -218,9 +249,13 @@ export default function JobPage() {
           <CardTitle>Status</CardTitle>
           <CardDescription>
             {job?.message ??
-              (jobQuery.isLoading
-                ? 'Loading job status...'
-                : 'Waiting for status.')}
+              (job
+                ? expired
+                  ? 'Expired'
+                  : labelFor(uiStage)
+                : historyQuery.isLoading || jobQuery.isLoading
+                  ? 'Loading job status...'
+                  : 'Waiting for status.')}
           </CardDescription>
         </CardHeader>
         <CardContent className="space-y-4">
@@ -228,9 +263,9 @@ export default function JobPage() {
             {STAGES.map((s, i) => {
               const current = stageIndex(uiStage)
               const isDone = failed
-                ? i < 4
+                ? i < STAGES.findIndex((s) => s.key === job?.stage)
                 : i < current || (uiStage === 'completed' && i <= 4)
-              const isCurrent = i === current
+              const isCurrent = !!job && i === current
               return (
                 <div
                   key={s.key}
@@ -248,26 +283,21 @@ export default function JobPage() {
                     )}
                   </span>
                   <span className={isCurrent ? 'font-heading' : ''}>
-                    {s.key === 'completed' && failed ? 'Failed' : s.label}
+                    {s.key === 'completed' && failed
+                      ? expired
+                        ? 'Expired'
+                        : 'Failed'
+                      : s.label}
                   </span>
                   {isCurrent && (
                     <span className="text-foreground/70">
-                      ({labelFor(uiStage)})
+                      ({expired ? 'Expired' : labelFor(uiStage)})
                     </span>
                   )}
                 </div>
               )
             })}
           </div>
-
-          {typeof job?.progressPercent === 'number' && (
-            <div className="space-y-2">
-              <p className="text-sm font-base">
-                Progress: {job.progressPercent}%
-              </p>
-              <Progress value={job.progressPercent} />
-            </div>
-          )}
 
           {jobQuery.isFetching && !done && !failed && (
             <p className="text-sm text-foreground/70" aria-live="polite">
@@ -280,7 +310,9 @@ export default function JobPage() {
       {failed && (
         <Alert variant="destructive">
           <AlertCircleIcon />
-          <AlertTitle>Recipe generation failed</AlertTitle>
+          <AlertTitle>
+            {expired ? 'Recipe job expired' : 'Recipe generation failed'}
+          </AlertTitle>
           <AlertDescription>
             {job?.message ?? 'The job failed.'} You can upload another video.
           </AlertDescription>
@@ -295,7 +327,7 @@ export default function JobPage() {
         </Card>
       )}
 
-      {recipeQuery.data && (
+      {done && recipeQuery.data && (
         <Card>
           <CardHeader>
             <CardTitle>{recipeQuery.data.title}</CardTitle>
@@ -327,10 +359,30 @@ export default function JobPage() {
                   playsInline
                   preload="metadata"
                   src={recipeQuery.data.playbackUrl}
+                  onError={(event) =>
+                    setFailedPlayback(event.currentTarget.src)
+                  }
                   className="w-full border-2 border-border bg-black shadow-shadow"
                 >
                   <track kind="captions" />
                 </video>
+                {failedPlayback === recipeQuery.data.playbackUrl && (
+                  <div role="alert">
+                    Video unavailable. The playback link may have expired.
+                    <Button
+                      disabled={recipeQuery.isFetching}
+                      onClick={async () => {
+                        const result = await recipeQuery.refetch()
+                        if (result.isSuccess) {
+                          setFailedPlayback(null)
+                          videoRef.current?.load()
+                        }
+                      }}
+                    >
+                      Refresh video link
+                    </Button>
+                  </div>
+                )}
                 <p className="text-sm text-foreground/70">
                   Use step timestamps to jump to moments.
                 </p>
